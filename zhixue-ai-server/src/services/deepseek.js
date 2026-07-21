@@ -17,6 +17,20 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
+// 用户自定义 API 配置（每次请求由 middleware 设置，优先于 env）
+let _userVlmConfig = null;
+let _userTextConfig = null;
+
+export function setUserApiConfig(cfg) {
+  _userVlmConfig = cfg && cfg.vlmKey ? { key: cfg.vlmKey, base: cfg.vlmBase || '', model: cfg.vlmModel || '' } : null;
+  _userTextConfig = cfg && cfg.textKey ? { key: cfg.textKey, base: cfg.textBase || '', model: cfg.textModel || '' } : null;
+}
+
+export function clearUserApiConfig() {
+  _userVlmConfig = null;
+  _userTextConfig = null;
+}
+
 // 从环境变量读取三组配置（兼容旧格式 DEEPSEEK_API_KEY）
 function readConfig(prefix) {
   let key = process.env[`${prefix}_API_KEY`] || '';
@@ -76,9 +90,9 @@ if (vlm.key) {
   advancedText = fallback;
 }
 
-export function getMultimodalConfig() { return multimodal; }
-export function getBasicTextConfig() { return basicText; }
-export function getProTextConfig() { return advancedText; }
+export function getMultimodalConfig() { return _userVlmConfig || multimodal; }
+export function getBasicTextConfig() { return _userTextConfig || basicText; }
+export function getProTextConfig() { return _userTextConfig || advancedText; }
 
 /**
  * 调用 AI Chat Completions

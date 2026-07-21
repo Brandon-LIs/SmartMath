@@ -17,16 +17,32 @@ app.use(cors({
 // Session 管理（简化版：用 token 头识别用户）
 const sessions = {};
 
+import { setUserApiConfig } from './services/deepseek.js';
+
 app.use((req, res, next) => {
   const token = req.headers['x-auth-token'];
   if (token && sessions[token]) {
     const uid = sessions[token];
     req.user = stmts.getUser.get(uid) || { id: uid, name: '用户', level: 'L2', track: 'exam' };
   } else {
-    // 默认用户（从数据库读最新值，包括更新的 track/level）
-    req.user = stmts.getUser.get(1) || { id: 1, name: '同学', level: 'L2', track: 'exam', bili_sessdata: '' };
+    req.user = stmts.getUser.get(1) || { id: 1, name: '同学', level: 'L2', track: 'exam', score_target: 0, bili_sessdata: '' };
   }
   req.biliSessdata = req.headers['x-bili-sessdata'] || process.env.BILIBILI_SESSDATA || '';
+
+  // 用户自定义 API 配置（前端可填写，优先于 .env）
+  const cfg = {};
+  if (req.headers['x-api-vlm-key']) {
+    cfg.vlmKey = req.headers['x-api-vlm-key'];
+    cfg.vlmBase = req.headers['x-api-vlm-base'] || '';
+    cfg.vlmModel = req.headers['x-api-vlm-model'] || '';
+  }
+  if (req.headers['x-api-text-key']) {
+    cfg.textKey = req.headers['x-api-text-key'];
+    cfg.textBase = req.headers['x-api-text-base'] || '';
+    cfg.textModel = req.headers['x-api-text-model'] || '';
+  }
+  setUserApiConfig(cfg);
+
   next();
 });
 

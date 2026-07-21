@@ -5,10 +5,23 @@ const BASE = '/api';
 const SESSDATA_KEY = 'zhixue_bili_sessdata';
 function getSessdata() { return localStorage.getItem(SESSDATA_KEY) || ''; }
 
+const API_CONFIG_KEY = 'zhixue_api_config';
+function getApiConfig() {
+  try { return JSON.parse(localStorage.getItem(API_CONFIG_KEY) || '{}'); } catch { return {}; }
+}
+
 async function http(path, opts) {
   const headers = { 'Content-Type': 'application/json', ...(opts?.headers || {}) };
   const sess = getSessdata();
   if (sess) headers['X-Bili-Sessdata'] = sess;
+  // 传递用户自定义API配置
+  const cfg = getApiConfig();
+  if (cfg.vlmKey) headers['X-Api-Vlm-Key'] = cfg.vlmKey;
+  if (cfg.vlmBase) headers['X-Api-Vlm-Base'] = cfg.vlmBase;
+  if (cfg.vlmModel) headers['X-Api-Vlm-Model'] = cfg.vlmModel;
+  if (cfg.textKey) headers['X-Api-Text-Key'] = cfg.textKey;
+  if (cfg.textBase) headers['X-Api-Text-Base'] = cfg.textBase;
+  if (cfg.textModel) headers['X-Api-Text-Model'] = cfg.textModel;
   const res = await fetch(BASE + path, {
     headers,
     ...opts,
@@ -22,6 +35,13 @@ async function ssePost(path, body, onDelta) {
   const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
   const sess = getSessdata();
   if (sess) headers['X-Bili-Sessdata'] = sess;
+  const cfg = getApiConfig();
+  if (cfg.vlmKey) headers['X-Api-Vlm-Key'] = cfg.vlmKey;
+  if (cfg.vlmBase) headers['X-Api-Vlm-Base'] = cfg.vlmBase;
+  if (cfg.vlmModel) headers['X-Api-Vlm-Model'] = cfg.vlmModel;
+  if (cfg.textKey) headers['X-Api-Text-Key'] = cfg.textKey;
+  if (cfg.textBase) headers['X-Api-Text-Base'] = cfg.textBase;
+  if (cfg.textModel) headers['X-Api-Text-Model'] = cfg.textModel;
   const res = await fetch(BASE + path, {
     method: 'POST',
     headers,

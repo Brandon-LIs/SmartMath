@@ -8,6 +8,12 @@ const AUTH_TOKEN_KEY = 'zhixue_auth_token';
 function getAuthToken() { return localStorage.getItem(AUTH_TOKEN_KEY) || ''; }
 function setAuthToken(val) { localStorage.setItem(AUTH_TOKEN_KEY, val); }
 
+const API_CONFIG_KEY = 'zhixue_api_config';
+function getApiConfig() {
+  try { return JSON.parse(localStorage.getItem(API_CONFIG_KEY) || '{}'); } catch { return {}; }
+}
+function setApiConfig(val) { localStorage.setItem(API_CONFIG_KEY, JSON.stringify(val)); }
+
 function getSessdata() { return localStorage.getItem(SESSDATA_KEY) || ''; }
 function setSessdata(val) { localStorage.setItem(SESSDATA_KEY, val); }
 
@@ -123,6 +129,28 @@ async function init() {
     el('logout-btn')?.addEventListener('click', () => { setAuthToken(''); el('auth-area').innerHTML = '<div style="font-size:12px;">已退出</div>'; });
   }
   setupLogout();
+
+  // 加载已保存的API配置
+  const savedCfg = getApiConfig();
+  if (savedCfg.vlmKey) el('cfg-vlm-key').value = savedCfg.vlmKey;
+  if (savedCfg.vlmBase) el('cfg-vlm-base').value = savedCfg.vlmBase;
+  if (savedCfg.vlmModel) el('cfg-vlm-model').value = savedCfg.vlmModel;
+  if (savedCfg.textKey) el('cfg-text-key').value = savedCfg.textKey;
+  if (savedCfg.textBase) el('cfg-text-base').value = savedCfg.textBase;
+  if (savedCfg.textModel) el('cfg-text-model').value = savedCfg.textModel;
+  
+  el('cfg-save').addEventListener('click', () => {
+    const cfg = {
+      vlmKey: el('cfg-vlm-key').value.trim(),
+      vlmBase: el('cfg-vlm-base').value.trim(),
+      vlmModel: el('cfg-vlm-model').value.trim(),
+      textKey: el('cfg-text-key').value.trim(),
+      textBase: el('cfg-text-base').value.trim(),
+      textModel: el('cfg-text-model').value.trim(),
+    };
+    setApiConfig(cfg);
+    el('cfg-status').textContent = '✅ 已保存，刷新后生效';
+  });
 
   el('sd-save').addEventListener('click', () => {
       const val = el('sd-input').value.trim();
