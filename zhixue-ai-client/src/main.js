@@ -1,0 +1,899 @@
+import { api } from './api.js';
+import { renderMarkdown, appendDelta, parseMd } from './md.js';
+
+// B站 SESSDATA（存储在localStorage，可用户自填）
+const SESSDATA_KEY = 'zhixue_bili_sessdata';
+const AUTH_TOKEN_KEY = 'zhixue_auth_token';
+
+function getAuthToken() { return localStorage.getItem(AUTH_TOKEN_KEY) || ''; }
+function setAuthToken(val) { localStorage.setItem(AUTH_TOKEN_KEY, val); }
+
+function getSessdata() { return localStorage.getItem(SESSDATA_KEY) || ''; }
+function setSessdata(val) { localStorage.setItem(SESSDATA_KEY, val); }
+
+const $$ = s => document.querySelector(s);
+const el = id => document.getElementById(id);
+
+let state = { user: null, pages: {} };
+let currentPage = 'home';
+
+async function init() {
+  try { state.user = (await api.me()).user; } catch { state.user = { name: '同学', level: 'L2', track: 'exam' }; }
+
+  document.querySelectorAll('[data-page]').forEach(n =>
+    n.addEventListener('click', () => go(n.dataset.page)));
+
+  // 等级/赛道切换
+  el('lv').addEventListener('change', e => { api.updateMe({ level: e.target.value }); state.user.level = e.target.value; });
+  el('tk').addEventListener('change', e => {
+    state.user.track = e.target.value;
+    api.updateMe({ track: e.target.value, score_target: Number(el('sc').value) || 0 });
+    el('page-sub').textContent = trackLabel();
+    el('sc').style.display = e.target.value === 'exam' ? 'inline-block' : 'none';
+  });
+  el('sc').addEventListener('change', e => {
+    state.user.score_target = Number(e.target.value);
+    api.updateMe({ track: state.user.track, score_target: state.user.score_target });
+    el('page-sub').textContent = trackLabel();
+  });
+  el('me-name').textContent = state.user.name;
+  el('lv').value = state.user.level;
+  el('tk').value = state.user.track;
+  if (state.user.track === 'exam') el('sc').style.display = 'inline-block';
+  el('sc').value = state.user.score_target || 0;
+  el('page-sub').textContent = trackLabel();
+
+  // 设置/登录弹窗
+  const existingSess = getSessdata();
+  el('me-name').style.cursor = 'pointer';
+  el('me-name').addEventListener('click', showSettings);
+  
+  function showSettings() {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:100;display:flex;align-items:center;justify-content:center;';
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    overlay.innerHTML = `
+      <div class="card card-pad" style="width:420px;max-width:90vw;">
+        <div style="display:flex;justify-content:space-between;margin-bottom:12px;">
+          <h3 style="font-size:16px;">⚙️ 设置</h3>
+          <button class="btn" id="settings-close" style="padding:4px 10px;">✕</button>
+        </div>
+        
+        <div style="margin-bottom:12px;padding:10px;background:#f8fafc;border-radius:8px;">
+          <div style="font-size:13px;font-weight:600;margin-bottom:6px;">👤 账号</div>
+          <div id="auth-area">
+            ${getAuthToken() ? '<div style="font-size:12px;color:#16a34a;">✅ 已登录 <button class="btn" id="logout-btn" style="font-size:10px;padding:2px 8px;">退出</button></div>' : `
+              <div style="display:flex;gap:6px;margin-bottom:4px;">
+                <input id="login-name" class="input" placeholder="用户名" style="flex:1;">
+                <input id="login-pass" class="input" type="password" placeholder="密码" style="flex:1;">
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-primary" id="login-btn" style="flex:1;">登录</button>
+                <button class="btn" id="register-btn" style="flex:1;">注册</button>
+              </div>
+              <div id="auth-msg" style="font-size:11px;color:#64748b;margin-top:4px;"></div>
+            `}
+          </div>
+        </div>
+        
+        <div style="margin-bottom:14px;">
+          <div style="font-size:13px;font-weight:600;margin-bottom:6px;">🔑 B站登录（可选 · 提升API配额）</div>
+          <div id="qr-area" style="text-align:center;padding:12px;background:#f8fafc;border-radius:8px;min-height:140px;display:flex;flex-direction:column;align-items:center;justify-content:center;">
+            <button class="btn btn-primary" id="qr-start">📱 扫码登录 B站</button>
+            <div style="font-size:11px;color:#64748b;margin-top:6px;">使用 B站 App 扫码</div>
+          </div>
+          <div style="display:flex;gap:6px;margin-top:8px;">
+            <input id="sd-input" class="input" placeholder="或手动粘贴 SESSDATA..." value="${getSessdata()}" style="flex:1;">
+            <button class="btn btn-primary" id="sd-save">保存</button>
+          </div>
+          ${getSessdata() ? '<div style="font-size:11px;color:#16a34a;margin-top:4px;">✅ 已配置 SESSDATA</div>' : ''}
+        </div>
+
+        <div style="border-top:1px solid #e2e8f0;padding-top:10px;">
+          <div style="font-size:12px;color:#64748b;">💡 不登录也能正常使用。登录后可获得更好的字幕体验和更低限流。</div>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    el('settings-close').addEventListener('click', () => overlay.remove());
+      // 登录/注册
+  const authArea = el('auth-area');
+  el('login-btn')?.addEventListener('click', async () => {
+    const name = el('login-name')?.value.trim();
+    const pass = el('login-pass')?.value.trim();
+    if (!name || !pass) { el('auth-msg').textContent = '请填写用户名和密码'; return; }
+    el('auth-msg').textContent = '登录中...';
+    try {
+      const r = await api.login({ name, password: pass });
+      if (r.token) { setAuthToken(r.token); el('auth-area').innerHTML = '<div style="font-size:12px;color:#16a34a;">✅ 已登录 <button class="btn" id="logout-btn" style="font-size:10px;padding:2px 8px;">退出</button></div>'; setupLogout(); }
+      else el('auth-msg').textContent = r.error || '登录失败';
+    } catch(e) { el('auth-msg').textContent = '登录失败: ' + e.message; }
+  });
+  el('register-btn')?.addEventListener('click', async () => {
+    const name = el('login-name')?.value.trim();
+    const pass = el('login-pass')?.value.trim();
+    if (!name || !pass) { el('auth-msg').textContent = '请填写用户名和密码'; return; }
+    el('auth-msg').textContent = '注册中...';
+    try {
+      const r = await api.register({ name, password: pass });
+      if (r.token) { setAuthToken(r.token); el('auth-area').innerHTML = '<div style="font-size:12px;color:#16a34a;">✅ 已登录 <button class="btn" id="logout-btn" style="font-size:10px;padding:2px 8px;">退出</button></div>'; setupLogout(); }
+      else el('auth-msg').textContent = r.error || '注册失败';
+    } catch(e) { el('auth-msg').textContent = '注册失败: ' + e.message; }
+  });
+  function setupLogout() {
+    el('logout-btn')?.addEventListener('click', () => { setAuthToken(''); el('auth-area').innerHTML = '<div style="font-size:12px;">已退出</div>'; });
+  }
+  setupLogout();
+
+  el('sd-save').addEventListener('click', () => {
+      const val = el('sd-input').value.trim();
+      setSessdata(val);
+      overlay.remove();
+      alert(val ? 'SESSDATA 已保存！刷新后生效。' : '已清除 SESSDATA');
+    });
+    
+    // QR扫码登录
+    let qrPollTimer = null;
+    el('qr-start').addEventListener('click', async () => {
+      const area = el('qr-area');
+      clearInterval(qrPollTimer);
+      area.innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 获取二维码...';
+      try {
+        const r = await api.qrLogin();
+        area.innerHTML = `
+          <div style="text-align:center;">
+            <img src="${r.qrImage}" style="width:240px;height:240px;border-radius:10px;margin-bottom:6px;border:6px solid #fff;box-shadow:0 2px 16px rgba(0,0,0,.08);" alt="扫码登录B站">
+            <div style="font-size:13px;font-weight:600;color:#1a2640;">请使用 B站 App 扫码</div>
+            <div style="font-size:11px;color:#64748b;margin-top:2px;">打开 B站 → 点右上角「扫一扫」</div>
+            <div style="font-size:10px;color:#ef4444;margin-top:6px;word-break:break-all;" id="qr-status">等待扫码中...</div>
+            <div style="margin-top:6px;display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
+              <button class="btn" id="qr-cancel" style="font-size:11px;">取消</button>
+              <button class="btn" id="qr-url-btn" style="font-size:11px;">🔗 手动打开</button>
+            </div>
+          </div>`;
+        
+        el('qr-cancel').addEventListener('click', () => { clearInterval(qrPollTimer); area.innerHTML = '<button class="btn btn-primary" id="qr-start">📱 扫码登录 B站</button><div style="font-size:11px;color:#64748b;margin-top:6px;">使用 B站 App 扫码</div>'; });
+        el('qr-url-btn').addEventListener('click', () => window.open(r.url, '_blank'));
+        
+        // 轮询 - 每2秒
+        qrPollTimer = setInterval(async () => {
+          try {
+            const p = await api.qrPoll(r.qrcodeKey);
+            const statusEl = el('qr-status');
+            if (p.status === 'ok' && p.sessdata) {
+              clearInterval(qrPollTimer);
+              setSessdata(p.sessdata);
+              el('sd-input').value = p.sessdata;
+              area.innerHTML = '<div style="color:#16a34a;font-size:14px;text-align:center;">✅ 登录成功！SESSDATA 已自动填入</div>';
+            } else if (p.status === 'expired') {
+              clearInterval(qrPollTimer);
+              area.innerHTML = '<div style="color:#ef4444;font-size:13px;margin-bottom:6px;text-align:center;">二维码已过期，请重试</div><div style="text-align:center;"><button class="btn btn-primary" id="qr-retry">重新获取</button></div>';
+            } else if (p.status === 'scanned') {
+              if (statusEl) statusEl.textContent = '✅ 已扫码！请在手机上确认...';
+            } else {
+              if (statusEl) statusEl.textContent = (p.message || '等待扫码...') + ' (轮询中)';
+            }
+          } catch(e) {
+            const statusEl = el('qr-status');
+            if (statusEl) statusEl.textContent = '轮询异常: ' + e.message;
+          }
+        }, 2000);
+      } catch(e) {
+        area.innerHTML = '<div style="color:#ef4444;font-size:13px;text-align:center;">获取二维码失败: ' + e.message + '</div><div style="text-align:center;margin-top:6px;"><button class="btn btn-primary" id="qr-retry">重试</button></div>';
+      }
+    });
+  }
+
+  go('home');
+}
+
+function trackLabel() {
+  const m = { exam: '高考同步', strengthen: '强基计划', competition: '学科竞赛' };
+  return `${m[state.user.track] || '高考'} · Level ${state.user.level}`;
+}
+
+async function go(page) {
+  currentPage = page;
+  document.querySelectorAll('[data-page]').forEach(n => n.classList.toggle('active', n.dataset.page === page));
+  const titles = { home: '学习中心', library: '视频库', player: '视频学习', wrong: '错题本', papers: '组卷' };
+  el('page-title').textContent = titles[page] || '智学AI';
+  const c = el('content');
+  c.innerHTML = '<div style="text-align:center;padding:40px;color:#94a3b8;">加载中...</div>';
+
+  try {
+    if (page === 'home') await renderHome(c);
+    else if (page === 'library') await renderLibrary(c);
+    else if (page === 'player') await renderPlayer(c);
+    else if (page === 'wrong') await renderWrong(c);
+    else if (page === 'papers') await renderPapers(c);
+  } catch(e) { c.innerHTML = `<div class="card card-pad" style="border-color:#fca5a5;">❌ ${e.message}</div>`; }
+  c.scrollTop = 0;
+}
+
+// ═══════════════════════════════════════════════════
+// 首页 — AI 推荐视频 + 快捷入口 + 学习统计
+// ═══════════════════════════════════════════════════
+async function renderHome(c) {
+  let recVids = [], mastery = [], wrongs = [], recText = '', featured = [];
+  try { recVids = (await api.recommendVideos()).videos || []; } catch {}
+  try { featured = (await api.featured()).videos || []; } catch {}
+  try { mastery = (await api.mastery()).mastery || []; } catch {}
+  try { wrongs = (await api.wrong()).wrong || []; } catch {}
+  try { recText = (await api.recommend()).text || ''; } catch {}
+
+  const weakCount = mastery.filter(m => m.mastery < 0.5).length;
+  const masteryById = Object.fromEntries(mastery.map(m => [m.knowledge_id, m.mastery]));
+
+  c.innerHTML = `
+    <div style="margin-bottom:18px;">
+      <div style="font-size:22px;font-weight:800;">同学你好，今天学什么？</div>
+      <div style="color:#64748b;font-size:13px;margin-top:2px;">智学AI · 你的专属数学教练</div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:18px;">
+      <div class="card card-pad"><span style="font-size:11px;color:#64748b;">薄弱知识点</span><div style="font-size:22px;font-weight:700;color:#ef4444;">${weakCount}</div></div>
+      <div class="card card-pad"><span style="font-size:11px;color:#64748b;">错题数</span><div style="font-size:22px;font-weight:700;color:#f59e0b;">${wrongs.length}</div></div>
+      <div class="card card-pad"><span style="font-size:11px;color:#64748b;">种子视频</span><div style="font-size:22px;font-weight:700;color:#2563eb;">${(await api.videos()).videos?.length || 0}</div></div>
+      <div class="card card-pad" style="cursor:pointer;" data-page="library"><span style="font-size:11px;color:#64748b;">B 站搜索 →</span><div style="font-size:16px;font-weight:600;">任意视频即学</div></div>
+    </div>
+
+    <div style="margin-bottom:18px;">
+      <div class="section-title"><h3>🤖 AI 为你推荐视频</h3></div>
+      <div id="rec-vids" style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px;"></div>
+    </div>
+
+    <div style="margin-bottom:18px;">
+      <div class="section-title"><h3>⭐ 编辑推荐 · MST 系列</h3><div class="more" style="font-size:12px;color:#64748b;">精选竞赛/强基/压轴课程</div></div>
+      <div id="featured-vids" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;"></div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1.5fr 1fr;gap:14px;">
+      <div class="card card-pad" style="cursor:pointer;" data-page="library">
+        <h3>🔍 搜索 B 站任意数学视频</h3>
+        <div style="color:#64748b;font-size:13px;">粘贴链接 / 搜关键词 · 嵌入播放 · AI 辅助</div>
+      </div>
+      <div class="card card-pad" style="cursor:pointer;" data-page="papers">
+        <h3>📝 智能组卷</h3>
+        <div style="color:#64748b;font-size:13px;">基于薄弱点 · 一键出卷 · PDF 导出</div>
+      </div>
+    </div>
+
+    ${recText ? `<div class="card card-pad" style="margin-top:14px;"><h3>💡 学习建议</h3><div class="markdown" style="font-size:13px;" id="rec-tip"></div></div>` : ''}
+
+    <div class="card card-pad" id="vision-card" style="margin-top:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3>📷 图片识别（MiniMax-M3 多模态）</h3>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <input id="vision-url" class="input" placeholder="粘贴图片链接" style="width:220px;">
+          <input type="file" id="vision-file" accept="image/*" style="display:none;">
+          <button class="btn" id="vision-upload-btn">📁 选图</button>
+          <button class="btn btn-primary" id="vision-solve-btn">识别并解答</button>
+        </div>
+      </div>
+      <div id="vision-result" class="markdown" style="margin-top:8px;font-size:13px;color:#94a3b8;min-height:32px;">
+        上传数学题截图或拍照，AI 识别并给出解答
+      </div>
+    </div>
+
+    <div class="card card-pad" style="margin-top:14px;cursor:pointer;" data-page="wrong">
+      <h3>📕 错题本 (${wrongs.length})</h3>
+      <div style="color:#64748b;font-size:13px;">归类管理 · 同类变式</div>
+    </div>
+  `;
+
+  // 渲染推荐视频
+  const rv = el('rec-vids');
+  (recVids.length ? recVids.slice(0, 6) : []).forEach(v => {
+    const card = document.createElement('div');
+    card.className = 'card card-pad hover';
+    card.style.cursor = 'pointer';
+    card.innerHTML = `
+      <div style="display:flex;gap:10px;align-items:start;">
+        <div style="width:120px;height:68px;background:#1e293b;border-radius:6px;flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:20px;">
+          <img src="${v.cover}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none';this.parentElement.textContent='🎬'" referrerpolicy="no-referrer" loading="lazy">
+        </div>
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v.title}</div>
+          <div style="font-size:11px;color:#64748b;">${v.up} · ${v.level === 'competition' ? '竞赛' : v.level === 'strengthen' ? '强基' : '高考'}</div>
+          <div style="font-size:11px;color:#94a3b8;margin-top:2px;">${v.reason || v.chapter || ''}</div>
+        </div>
+      </div>`;
+    card.addEventListener('click', () => { state.pendingBvid = v.bvid; go('player'); });
+    rv.appendChild(card);
+  });
+  if (!recVids.length) rv.innerHTML = '<div style="color:#94a3b8;padding:10px;">学习数据不足，先去搜视频看吧！</div>';
+
+  // 编辑推荐
+  const fv = el('featured-vids');
+  (featured.length ? featured.slice(0, 8) : []).forEach(v => {
+    const card = document.createElement('div');
+    card.className = 'card hover';
+    card.style.cssText = 'cursor:pointer;padding:10px;border-left:3px solid #f97316;';
+    card.innerHTML = `
+      <div style="display:flex;gap:8px;">
+        <div style="width:80px;height:45px;background:#1e293b;border-radius:4px;flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:16px;">
+          <img src="${v.cover}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none';this.parentElement.textContent='🎬'" referrerpolicy="no-referrer" loading="lazy">
+        </div>
+        <div style="flex:1;min-width:0;">
+          <div style="display:flex;gap:4px;align-items:center;margin-bottom:2px;">
+            <span class="badge yellow" style="font-size:10px;">⭐ 编辑推荐</span>
+            <span style="font-size:11px;color:#64748b;">${v.up}</span>
+          </div>
+          <div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v.title}</div>
+          <div style="font-size:11px;color:#94a3b8;">${v.chapter || ''}</div>
+        </div>
+      </div>`;
+    card.addEventListener('click', () => { state.pendingBvid = v.bvid; go('player'); });
+    fv.appendChild(card);
+  });
+  if (!featured.length) fv.innerHTML = '<div style="color:#94a3b8;font-size:13px;">暂无推荐</div>';
+
+  document.querySelectorAll('[data-page]').forEach(n => n.addEventListener('click', () => go(n.dataset.page)));
+  if (recText) {
+    const tip = el('rec-tip');
+    renderMarkdown(tip, recText);
+  }
+
+  // Vision
+  el('vision-file')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      state._visionBase64 = reader.result;
+      el('vision-url').value = file.name;
+    };
+    reader.readAsDataURL(file);
+  });
+  el('vision-upload-btn')?.addEventListener('click', () => el('vision-file')?.click());
+  el('vision-solve-btn')?.addEventListener('click', async () => {
+    const url = el('vision-url').value.trim();
+    const base64 = state._visionBase64;
+    if (!url && !base64) return alert('请选择图片或粘贴链接');
+    el('vision-result').innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div>';
+    try {
+      const r = await api.visionSolve({ imageUrl: url, imageBase64: base64 });
+      el('vision-result').innerHTML = '<div class="markdown" style="font-size:13px;"></div>';
+      renderMarkdown(el('vision-result').firstChild, r.result || '');
+    } catch(e) {
+      el('vision-result').innerHTML = '<div style="color:#dc2626;">' + e.message + '</div>';
+    }
+  });
+}
+
+// ═══════════════════════════════════════════════════
+// 视频库 — 搜索 + 筛选 + 播放入口
+// ═══════════════════════════════════════════════════
+async function renderLibrary(c) {
+  c.innerHTML = `
+    <div style="margin-bottom:14px;">
+      <div style="display:flex;gap:8px;">
+        <input id="lib-search" class="input" placeholder="搜 B 站任意关键词（如：导数压轴 强基）" style="flex:1;">
+        <button class="btn btn-primary" id="lib-search-btn">搜索</button>
+      </div>
+      <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+        <span style="font-size:12px;color:#64748b;margin-right:4px;">快速:</span>
+        ${['导数','三角函数','数列','圆锥曲线','立体几何','概率','向量','不等式','强基','竞赛'].map(t =>
+          `<button class="btn tag-btn" style="font-size:12px;padding:4px 10px;">${t}</button>`
+        ).join('')}
+      </div>
+      <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+        <span style="font-size:12px;color:#64748b;margin-right:4px;">难度:</span>
+        <button class="btn level-btn level-active" data-level="" style="font-size:12px;padding:3px 10px;">全部</button>
+        <button class="btn level-btn" data-level="exam" style="font-size:12px;padding:3px 10px;">📚 高考</button>
+        <button class="btn level-btn" data-level="strengthen" style="font-size:12px;padding:3px 10px;">⭐ 强基</button>
+        <button class="btn level-btn" data-level="competition" style="font-size:12px;padding:3px 10px;">🏆 竞赛</button>
+      </div>
+      <div style="display:flex;gap:6px;margin-top:6px;">
+        <input id="lib-bv-input" class="input" placeholder="粘贴 B 站链接或 BV 号，直接播放" style="flex:3;">
+        <button class="btn btn-primary" id="lib-bv-btn" style="flex:1;">▶ 播放</button>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:12px;">
+      <button class="btn btn-primary" id="lib-tab-up">👤 按UP主</button>
+      <button class="btn" id="lib-tab-ch">📂 按知识点</button>
+      <button class="btn" id="lib-tab-random">🎲 随便看看</button>
+    </div>
+    <div id="lib-results"></div>
+  `;
+
+  let currentLevel = '';
+
+  // 难度筛选
+  document.querySelectorAll('.level-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.level-btn').forEach(b => { b.className = 'btn level-btn'; });
+      btn.className = 'btn level-btn level-active';
+      currentLevel = btn.dataset.level;
+      // 重新加载当前视图
+      const activeTab = document.querySelector('#lib-tab-up.btn-primary') ? 'up' : document.querySelector('#lib-tab-ch.btn-primary') ? 'ch' : 'random';
+      if (activeTab === 'up') loadByUp();
+      else if (activeTab === 'ch') loadByChapter();
+      else loadDefault();
+    });
+  });
+
+  // BV直接播放
+  el('lib-bv-btn').addEventListener('click', () => {
+    const input = el('lib-bv-input').value.trim();
+    const bvMatch = input.match(/BV[0-9A-Za-z]{10}/);
+    if (bvMatch) {
+      state.pendingBvid = bvMatch[0];
+      go('player');
+    } else {
+      alert('请粘贴有效的 B 站链接（包含 BV 号）');
+    }
+  });
+  el('lib-bv-input').addEventListener('keydown', e => {
+    if (e.key === 'Enter') el('lib-bv-btn').click();
+  });
+
+  async function loadDefault() {
+    const r = el('lib-results');
+    r.innerHTML = '<div style="text-align:center;padding:20px;color:#94a3b8;"><div class="loading-dots"><span></span><span></span><span></span></div> 加载中...</div>';
+    try {
+      const rand = (await api.videosRandom(12, currentLevel)).videos || [];
+      r.innerHTML = '<div style="font-size:13px;color:#64748b;margin-bottom:8px;">🔥 热门推荐（按播放量排序）</div><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;"></div>';
+      const grid = r.querySelector('.grid');
+      rand.forEach(v => {
+        const card = document.createElement('div');
+        card.className = 'card hover';
+        card.style.cssText = 'cursor:pointer;padding:10px;';
+        card.innerHTML = `
+          <div style="display:flex;gap:10px;">
+            <div style="width:120px;height:68px;background:#1e293b;border-radius:6px;flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:20px;">
+              <img src="${v.cover}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none';this.parentElement.textContent='🎬'" referrerpolicy="no-referrer" loading="lazy">
+            </div>
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:13px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${v.title}</div>
+              <div style="font-size:11px;color:#64748b;margin-top:2px;">${v.up} · ${v.chapter || ''}</div>
+              <div style="font-size:11px;color:#94a3b8;">${v.play ? (v.play/10000).toFixed(1) + '万播放' : ''}</div>
+            </div>
+          </div>`;
+        card.addEventListener('click', () => { state.pendingBvid = v.bvid; go('player'); });
+        grid.appendChild(card);
+      });
+    } catch { r.innerHTML = '<div style="color:#94a3b8;padding:20px;text-align:center;">加载失败</div>'; }
+  }
+
+  async function loadByUp() {
+    const r = el('lib-results');
+    r.innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 加载UP主分类...';
+    try {
+      const groups = (await api.videosByUp()).groups || [];
+      let filtered = groups;
+      if (currentLevel) {
+        filtered = groups.map(g => ({
+          ...g,
+          videos: g.videos.filter(v => v.level === currentLevel),
+        })).filter(g => g.videos.length > 0);
+      }
+      r.innerHTML = '';
+      filtered.slice(0, 20).forEach(g => {
+        const sec = document.createElement('div');
+        sec.style.marginBottom = '14px';
+        sec.innerHTML = `<div style="font-size:14px;font-weight:600;margin-bottom:6px;">👤 ${g.up} <span style="font-size:11px;color:#64748b;font-weight:400;">${g.count}个视频 · ${(g.totalPlays/10000).toFixed(0)}万播放</span></div>
+          <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px;"></div>`;
+        const grid = sec.querySelector('.grid');
+        g.videos.slice(0, 5).forEach(v => {
+          const card = document.createElement('div');
+          card.className = 'card hover';
+          card.style.cssText = 'cursor:pointer;padding:8px;';
+          card.innerHTML = `<div style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v.title}</div>
+            <div style="font-size:10px;color:#64748b;">${v.play ? (v.play/10000).toFixed(1) + '万播放' : ''}</div>`;
+          card.addEventListener('click', () => { state.pendingBvid = v.bvid; go('player'); });
+          grid.appendChild(card);
+        });
+        r.appendChild(sec);
+      });
+    } catch(e) { r.innerHTML = '❌ ' + e.message; }
+  }
+
+  async function loadByChapter() {
+    const r = el('lib-results');
+    r.innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 加载知识点分类...';
+    try {
+      const groups = (await api.videosByChapter()).groups || [];
+      let filtered = groups;
+      if (currentLevel) {
+        filtered = groups.map(g => ({
+          ...g,
+          videos: g.videos.filter(v => v.level === currentLevel),
+        })).filter(g => g.videos.length > 0);
+      }
+      r.innerHTML = '';
+      filtered.forEach(g => {
+        const sec = document.createElement('div');
+        sec.style.marginBottom = '14px';
+        sec.innerHTML = `<div style="font-size:14px;font-weight:600;margin-bottom:6px;">📂 ${g.chapter} <span style="font-size:11px;color:#64748b;font-weight:400;">${g.count}个视频</span></div>
+          <div style="display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;">`;
+        const row = sec.querySelector('div:last-child');
+        g.videos.slice(0, 8).forEach(v => {
+          const card = document.createElement('div');
+          card.className = 'card hover';
+          card.style.cssText = 'cursor:pointer;padding:8px;min-width:180px;flex-shrink:0;';
+          card.innerHTML = `<div style="width:160px;height:90px;background:#1e293b;border-radius:4px;overflow:hidden;display:flex;align-items:center;justify-content:center;margin-bottom:4px;color:#64748b;font-size:20px;">
+              <img src="${v.cover}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none';this.parentElement.textContent='🎬'" referrerpolicy="no-referrer" loading="lazy">
+            </div>
+            <div style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v.title}</div>
+            <div style="font-size:10px;color:#64748b;">${v.up} · ${v.play ? (v.play/10000).toFixed(1) + '万' : ''}</div>`;
+          card.addEventListener('click', () => { state.pendingBvid = v.bvid; go('player'); });
+          sec.appendChild(card);
+        });
+        r.appendChild(sec);
+      });
+    } catch(e) { r.innerHTML = '❌ ' + e.message; }
+  }
+
+  // 默认加载
+  loadDefault();
+
+  // 搜索
+  async function search(keyword) {
+    if (!keyword) return loadDefault();
+    const r = el('lib-results');
+    r.innerHTML = '<div style="text-align:center;padding:20px;color:#94a3b8;"><div class="loading-dots"><span></span><span></span><span></span></div> 搜索中...</div>';
+    try {
+      const results = (await api.searchLocal(keyword)).results || [];
+      r.innerHTML = `<div style="font-size:13px;color:#64748b;margin-bottom:8px;">🔍 "${keyword}" 搜索结果 ${results.length}条</div>
+        <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;"></div>`;
+      const grid = r.querySelector('.grid');
+      if (!results.length) { r.innerHTML = '<div style="color:#94a3b8;padding:20px;">未找到结果</div>'; return; }
+      results.forEach(v => {
+        const card = document.createElement('div');
+        card.className = 'card hover';
+        card.style.cssText = 'cursor:pointer;padding:10px;';
+        card.innerHTML = `
+          <div style="display:flex;gap:10px;">
+            <div style="width:120px;height:68px;background:#1e293b;border-radius:6px;flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:20px;">
+              <img src="${v.cover}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none';this.parentElement.textContent='🎬'" referrerpolicy="no-referrer" loading="lazy">
+            </div>
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:13px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${v.title}</div>
+              <div style="font-size:11px;color:#64748b;margin-top:2px;">${v.up || v.author} · ${v.chapter || ''}</div>
+              <div style="font-size:11px;color:#94a3b8;">${v.play ? (v.play/10000).toFixed(1) + '万播放' : ''}</div>
+            </div>
+          </div>`;
+        card.addEventListener('click', () => { state.pendingBvid = v.bvid; go('player'); });
+        grid.appendChild(card);
+      });
+    } catch(e) { r.innerHTML = '❌ ' + e.message; }
+  }
+
+  el('lib-search-btn').addEventListener('click', () => search(el('lib-search').value.trim()));
+  el('lib-search').addEventListener('keydown', e => { if (e.key === 'Enter') search(e.target.value.trim()); });
+  document.querySelectorAll('.tag-btn').forEach(b =>
+    b.addEventListener('click', () => { el('lib-search').value = b.textContent; search(b.textContent); }));
+  el('lib-tab-up').addEventListener('click', function() { this.className = 'btn btn-primary'; el('lib-tab-ch').className = 'btn'; el('lib-tab-random').className = 'btn'; loadByUp(); });
+  el('lib-tab-ch').addEventListener('click', function() { this.className = 'btn btn-primary'; el('lib-tab-up').className = 'btn'; el('lib-tab-random').className = 'btn'; loadByChapter(); });
+  el('lib-tab-random').addEventListener('click', function() { this.className = 'btn btn-primary'; el('lib-tab-up').className = 'btn'; el('lib-tab-ch').className = 'btn'; loadDefault(); });
+}
+
+// ═══════════════════════════════════════════════════
+// 视频播放 — 嵌入播放 + AI 侧边栏（笔记 + 答疑 + 出题）
+// ═══════════════════════════════════════════════════
+async function renderPlayer(c) {
+  const bvid = state.pendingBvid;
+  if (!bvid) { c.innerHTML = '<div style="text-align:center;padding:40px;color:#94a3b8;">请先选择或搜索一个视频</div>'; return; }
+
+  c.innerHTML = `
+    <div style="display:grid;grid-template-columns:1fr 420px;gap:14px;height:calc(100vh - 100px);">
+      <!-- 左：播放器 -->
+      <div style="display:flex;flex-direction:column;">
+        <div style="position:relative;padding-top:56.25%;background:#000;border-radius:10px;overflow:hidden;">
+          <iframe id="player-frame"
+            src="https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&autoplay=1&danmaku=1${getSessdata() ? '&sessdata=' + encodeURIComponent(getSessdata()) : ''}"
+            style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;"
+            allowfullscreen></iframe>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary" id="player-load-sub">📝 加载字幕/AI 笔记</button>
+          <button class="btn" id="player-qa">💬 答疑当前时间点</button>
+          <button class="btn" id="player-practice">✏️ 出 3 道巩固题</button>
+          <input id="player-sec" class="input" style="width:80px;" placeholder="秒数">
+          <select id="player-quality" class="input" style="width:auto;font-size:12px;">
+            <option value="4">1080P</option>
+            <option value="3" selected>720P</option>
+            <option value="2">480P</option>
+            <option value="1">360P</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- 右：AI 侧边栏 -->
+      <div class="card" style="display:flex;flex-direction:column;overflow:hidden;">
+        <div style="display:flex;gap:2px;border-bottom:1px solid #e2e8f0;">
+          <button class="tab-btn active" data-tab="note" style="flex:1;padding:8px;font-size:12px;border:none;background:none;cursor:pointer;font-weight:600;border-bottom:2px solid #2563eb;">笔记</button>
+          <button class="tab-btn" data-tab="qa" style="flex:1;padding:8px;font-size:12px;border:none;background:none;cursor:pointer;">答疑</button>
+          <button class="tab-btn" data-tab="practice" style="flex:1;padding:8px;font-size:12px;border:none;background:none;cursor:pointer;">练习</button>
+        </div>
+        <div id="tab-note" class="tab-content" style="flex:1;overflow:auto;padding:12px;font-size:13px;">
+          <div style="color:#94a3b8;">点击"加载字幕/AI 笔记"开始</div>
+        </div>
+        <div id="tab-qa" class="tab-content" style="flex:1;overflow:auto;padding:12px;font-size:13px;display:none;">
+          <textarea id="qa-input" class="input" placeholder="输入你的问题（如：为什么这步要构造辅助函数？）" style="height:80px;margin-bottom:6px;"></textarea>
+          <button class="btn btn-primary" id="qa-send">发送</button>
+          <div id="qa-msgs" style="margin-top:8px;"></div>
+        </div>
+        <div id="tab-practice" class="tab-content" style="flex:1;overflow:auto;padding:12px;font-size:13px;display:none;">
+          <div style="color:#94a3b8;">点"出题"后自动生成</div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  let subtitle = [];
+  let subtitleFullText = '';
+  let qaSec = 0;
+
+  // Tab switching
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach(b => { b.classList.remove('active'); b.style.borderBottomColor = 'transparent'; b.style.fontWeight = 'normal'; });
+      btn.classList.add('active'); btn.style.borderBottomColor = '#2563eb'; btn.style.fontWeight = '600';
+      document.querySelectorAll('.tab-content').forEach(t => t.style.display = 'none');
+      el('tab-' + btn.dataset.tab).style.display = 'block';
+    });
+  });
+
+  // 加载字幕 + AI 笔记
+  el('player-load-sub').addEventListener('click', async () => {
+    const btn = el('player-load-sub');
+    btn.textContent = '加载中...'; btn.disabled = true;
+    try {
+      const sub = await api.videoSubtitle(bvid);
+      if (!sub.ok) { el('tab-note').innerHTML = `<div>字幕不可用: ${sub.reason}<br>请确保视频在B站有AI字幕/CC字幕。</div>`; btn.textContent = '重试'; btn.disabled = false; return; }
+      subtitle = sub.subtitle;
+      subtitleFullText = sub.subtitle.map(s => `[${s.from.toFixed(1)}s] ${s.text}`).join('\n');
+      btn.textContent = '内容已加载，正在生成AI笔记...';
+
+      // SSE 生成笔记
+      el('tab-note').innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 生成笔记中...';
+      let noteBuf = '';
+      await api.videoNoteSSE({ subtitleText: subtitleFullText }, (delta) => {
+        noteBuf += delta;
+        const d = el('tab-note');
+        d.innerHTML = '<div class="markdown" style="font-size:13px;"></div>';
+        d.firstChild._mdBuf = noteBuf;
+        renderMarkdown(d.firstChild, noteBuf);
+      });
+      btn.textContent = '✅ 笔记已生成';
+    } catch(e) { el('tab-note').innerHTML = `<div style="color:#ef4444;">${e.message}</div>`; btn.textContent = '重试'; }
+    btn.disabled = false;
+  });
+
+  // 答疑
+  el('player-qa').addEventListener('click', () => {
+    const sec = parseFloat(el('player-sec').value) || 0;
+    qaSec = sec;
+    const slice = subtitle.filter(s => s.from <= sec + 15 && s.to >= sec - 15);
+    state._qaSlice = slice.map(s => `[${s.from.toFixed(1)}-${s.to.toFixed(1)}s] ${s.text}`).join('\n');
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelector('[data-tab="qa"]').click();
+    el('tab-qa').querySelector('textarea').focus();
+  });
+
+  el('qa-send').addEventListener('click', async () => {
+    const q = el('qa-input').value.trim();
+    if (!q) return;
+    el('qa-input').value = '';
+    const msgs = el('qa-msgs');
+    msgs.innerHTML += `<div class="chat-bubble user" style="font-size:13px;">${q}</div>`;
+    const ans = document.createElement('div');
+    ans.className = 'chat-bubble ai markdown';
+    ans.style.fontSize = '13px';
+    msgs.appendChild(ans);
+    msgs.scrollTop = msgs.scrollHeight;
+
+    let buf = '';
+    await api.qaStream({
+      question: q,
+      subtitleSliceText: state._qaSlice || '',
+      frameDesc: null,
+      knowledgeId: null,
+    }, (delta) => {
+      buf += delta;
+      renderMarkdown(ans, buf);
+      msgs.scrollTop = msgs.scrollHeight;
+    });
+  });
+
+  // 出题
+  el('player-practice').addEventListener('click', async () => {
+    if (!subtitleFullText) { alert('请先加载字幕'); return; }
+    el('tab-practice').innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 生成中...';
+    document.querySelector('[data-tab="practice"]').click();
+    try {
+      let buf = '';
+      await api.videoNoteSSE({
+        subtitleText: subtitleFullText.slice(0, 8000),
+      }, (delta) => {
+        buf += delta;
+        const d = el('tab-practice');
+        d.innerHTML = '<div class="markdown" style="font-size:13px;"></div>';
+        d.firstChild._mdBuf = buf;
+        renderMarkdown(d.firstChild, buf);
+      });
+    } catch(e) { el('tab-practice').innerHTML = `<div style="color:#ef4444;">${e.message}</div>`; }
+  });
+
+  // 画质选择
+  el('player-quality').addEventListener('change', (e) => {
+    const frame = el('player-frame');
+    if (frame) {
+      const quality = e.target.value;
+      let newSrc = frame.src.replace(/quality=\d/, 'quality=' + quality);
+      // 确保有 sessdata（如果有的话）
+      const sess = getSessdata();
+      if (sess && !newSrc.includes('sessdata=')) {
+        newSrc += '&sessdata=' + encodeURIComponent(sess);
+      }
+      frame.src = newSrc;
+    }
+  });
+}
+
+// ═══════════════════════════════════════════════════
+// 错题本
+// ═══════════════════════════════════════════════════
+async function renderWrong(c) {
+  c.innerHTML = `
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+      <div class="card card-pad">
+        <h3>📝 添加错题</h3>
+        <textarea id="wq" class="input" placeholder="题干（支持 Markdown，公式用 $...$）" style="height:100px;"></textarea>
+        <div style="display:flex;gap:6px;margin:6px 0;">
+          <select id="w-reason" class="input" style="width:auto;">
+            <option>概念不清</option><option>计算失误</option><option>模型不会</option><option>审题陷阱</option>
+          </select>
+          <select id="w-kid" class="input" style="flex:1;"></select>
+        </div>
+        <button class="btn btn-primary" id="w-add">加入错题本</button>
+      </div>
+      <div class="card card-pad">
+        <h3>📕 错题列表 (<span id="w-count">0</span>)</h3>
+        <div id="w-list" style="max-height:500px;overflow:auto;"></div>
+      </div>
+    </div>
+  `;
+  try {
+    const pts = (await api.knowledgeGraph()).graph || [];
+    el('w-kid').innerHTML = pts.map(p => `<option value="${p.id}">${p.chapter}/${p.name}</option>`).join('');
+  } catch {}
+  await loadWrongList();
+
+  el('w-add').addEventListener('click', async () => {
+    const q = el('wq').value.trim();
+    if (!q) return alert('请输入题干');
+    await api.addWrong({ knowledgeId: el('w-kid').value, reason: el('w-reason').value, questionMd: q });
+    el('wq').value = '';
+    await loadWrongList();
+  });
+}
+
+async function loadWrongList() {
+  try {
+    const r = await api.wrong();
+    el('w-count').textContent = r.wrong.length;
+    const list = el('w-list');
+    list.innerHTML = '';
+    r.wrong.forEach(w => {
+      const row = document.createElement('div');
+      row.style.cssText = 'border:1px solid #e2e8f0;border-radius:8px;padding:10px;margin-bottom:8px;';
+      const kp = state.knowledgeMap?.[w.knowledge_id];
+      row.innerHTML = `
+        <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+          <span class="badge ${w.reason === '概念不清' ? 'red' : 'yellow'}">${w.reason}</span>
+          <button class="btn" data-del="${w.id}" style="padding:2px 8px;font-size:11px;">删除</button>
+        </div>
+        <div style="font-size:13px;" class="q-preview">${w.question_md?.slice(0, 100)}</div>
+        <div style="font-size:11px;color:#64748b;margin-top:4px;">${kp ? kp.name : w.knowledge_id}</div>`;
+      row.querySelector('[data-del]').addEventListener('click', async (e) => {
+        e.stopPropagation(); await api.delWrong(w.id); await loadWrongList();
+      });
+      list.appendChild(row);
+    });
+    if (!r.wrong.length) list.innerHTML = '<div style="color:#94a3b8;padding:20px;text-align:center;">还没有错题</div>';
+  } catch {}
+}
+
+// ═══════════════════════════════════════════════════
+// 组卷
+// ═══════════════════════════════════════════════════
+async function renderPapers(c) {
+  c.innerHTML = `
+    <div style="display:grid;grid-template-columns:280px 1fr;gap:14px;height:calc(100vh - 100px);">
+      <div class="card card-pad" style="overflow:auto;">
+        <h3>组卷参数</h3>
+        <div style="margin:8px 0;">
+          <div style="font-size:12px;color:#64748b;">知识点（可多选）</div>
+          <div id="p-kps" style="max-height:300px;overflow:auto;"></div>
+        </div>
+        <div style="margin:6px 0;">
+          <label style="font-size:12px;color:#64748b;">题量</label>
+          <input id="p-count" type="number" value="6" min="3" max="20" class="input">
+        </div>
+        <button class="btn btn-primary" id="p-gen" style="width:100%;">命题 →</button>
+        <div id="p-list" style="margin-top:10px;"></div>
+      </div>
+      <div class="card card-pad" style="overflow:auto;">
+        <div style="display:flex;justify-content:space-between;">
+          <h3>试卷预览</h3>
+          <div><button class="btn" id="p-pdf">导出 PDF</button></div>
+        </div>
+        <div id="p-content" class="markdown" style="font-size:13px;margin-top:8px;">
+          选择知识点并点"命题"
+        </div>
+      </div>
+    </div>
+  `;
+
+  let pts = [];
+  try { pts = (await api.knowledgeGraph()).graph || []; } catch {}
+  const kps = el('p-kps');
+  pts.forEach(p => {
+    const l = document.createElement('label');
+    l.style.cssText = 'display:flex;align-items:center;gap:6px;padding:3px 0;font-size:13px;';
+    l.innerHTML = `<input type="checkbox" value="${p.id}"> ${p.chapter.slice(0,4)}/${p.name}`;
+    kps.appendChild(l);
+  });
+
+  let currentMD = '';
+  el('p-gen').addEventListener('click', async () => {
+    const ids = [...kps.querySelectorAll('input:checked')].map(i => i.value);
+    if (!ids.length) return alert('至少选1个知识点');
+    el('p-gen').textContent = '命题中...'; el('p-gen').disabled = true;
+    try {
+      const r = await api.generatePaper({ knowledgeIds: ids, count: Number(el('p-count').value) || 6 });
+      currentMD = r.paper.content;
+      const d = el('p-content');
+      renderMarkdown(d, currentMD);
+    } catch(e) { el('p-content').innerHTML = `❌ ${e.message}`; }
+    el('p-gen').textContent = '命题 →'; el('p-gen').disabled = false;
+  });
+
+  el('p-pdf').addEventListener('click', () => {
+    if (!currentMD) return alert('请先生成试卷');
+    downloadPDF(currentMD);
+  });
+
+  try {
+    const papers = (await api.listPapers()).papers || [];
+    el('p-list').innerHTML = papers.slice(0, 5).map(p =>
+      `<div class="kp-card" style="margin:4px 0;padding:6px 8px;cursor:pointer;">
+        <div style="font-size:12px;font-weight:600;">${p.title}</div>
+        <div style="font-size:10px;color:#64748b;">${p.level}</div>
+      </div>`
+    ).join('');
+  } catch {}
+}
+
+// ═══════════════════════════════════════════════════
+// 工具函数
+// ═══════════════════════════════════════════════════
+
+function downloadPDF(md) {
+  const { jsPDF } = window.jspdf || {};
+  if (!jsPDF) { alert('jsPDF 未加载'); return; }
+  const tmp = document.createElement('div');
+  tmp.style.cssText = 'width:780px;padding:30px;background:#fff;position:absolute;left:-9999px;top:0;font-size:14px;line-height:1.7;';
+  tmp.innerHTML = parseMd(md);
+  document.body.appendChild(tmp);
+  // Trigger KaTeX
+  renderMarkdown(tmp, md);
+  setTimeout(async () => {
+    try {
+      const canvas = await html2canvas(tmp, { scale: 2, useCORS: true });
+      const pdf = new jsPDF('p', 'mm', 'a4');
+      const w = 210;
+      const h = canvas.height * w / canvas.width;
+      pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, w, h);
+      pdf.save('zhixue-practice.pdf');
+    } finally { document.body.removeChild(tmp); }
+  }, 500);
+}
+
+// ═══════════════════════════════════════════════════
+// 启动
+// ═══════════════════════════════════════════════════
+import('./md.js');
+init();
