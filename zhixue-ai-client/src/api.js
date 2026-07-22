@@ -95,6 +95,7 @@ api.visionSolve = (b) => http('/vision/solve', { method: 'POST', body: b });
 api.featured = () => http('/videos/featured');
 api.qrLogin = () => http('/bilibili/qr-login');
 api.qrPoll = (key) => http('/bilibili/qr-poll?key=' + encodeURIComponent(key));
+api.biliPlayUrl = (bvid, qn) => http('/bilibili/playurl?bvid=' + bvid + '&qn=' + (qn || 80));
 api.videosByUp = () => http('/videos/by-up');
 api.videosByChapter = () => http('/videos/by-chapter');
 api.videosRandom = (count, level) => http('/videos/random?count=' + (count || 12) + (level ? '&level=' + level : ''));

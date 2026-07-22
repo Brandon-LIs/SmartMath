@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { flattenPoints, findPoint } from '../services/knowledge_graph.js';
 import { listVideos, getVideo, searchLocal, getAllUPs, getChapters, getTotalCount } from '../services/bilibili_videos.js';
 import {
-  getVideoInfo, getSubtitle, sliceSubtitleAround, subtitleToText, describeFrame, parseBvid, searchBilibili, getQRCode, pollQRCode,
+  getVideoInfo, getSubtitle, sliceSubtitleAround, subtitleToText, describeFrame, parseBvid, searchBilibili, getQRCode, pollQRCode, getPlayUrl,
 } from '../services/bilibili.js';
 import { stmts, db } from '../services/db.js';
 import {
@@ -258,6 +258,16 @@ router.get('/bilibili/qr-poll', async (req, res, next) => {
     const { key } = req.query;
     if (!key) return res.status(400).json({ ok: false, error: 'missing key' });
     const result = await pollQRCode(key);
+    res.json({ ok: true, ...result });
+  } catch (e) { next(e); }
+});
+
+// B站视频播放地址（高清画质）
+router.get('/bilibili/playurl', async (req, res, next) => {
+  try {
+    const { bvid, qn = 80 } = req.query;
+    if (!bvid) return res.status(400).json({ ok: false, error: 'missing bvid' });
+    const result = await getPlayUrl(bvid, Number(qn), req.biliSessdata);
     res.json({ ok: true, ...result });
   } catch (e) { next(e); }
 });

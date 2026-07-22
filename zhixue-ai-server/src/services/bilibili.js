@@ -107,20 +107,61 @@ export async function getVideoInfo(bvid) {
 export async function getSubtitle(aid, cid, sessdata) {
   const hdrs = { ...HEADERS };
   if (sessdata) hdrs.Cookie = `SESSDATA=${sessdata}`;
-  const res = await request(`https://api.bilibili.com/x/player/wbi/v2?aid=${aid}&cid=${cid}`, {
-    method: 'GET', headers: hdrs,
-  });
-  const text = await res.body.text();
-  let playerInfo;
-  try { playerInfo = JSON.parse(text); } catch { return { ok: false, reason: 'parse_error' }; }
-  const subs = playerInfo?.data?.subtitle?.subtitles || [];
-  if (!subs.length) return { ok: false, reason: 'no_subtitle', player: playerInfo?.data };
-  const pick = subs.find(s => s.lan === 'ai-zh') || subs.find(s => s.lan?.startsWith('zh')) || subs[0];
-  const subUrl = pick.subtitle_url.startsWith('//') ? `https:${pick.subtitle_url}` : pick.subtitle_url;
-  const subData = await fetchJSON(subUrl);
-  if (!subData?.body) return { ok: false, reason: 'subtitle_empty' };
-  const lines = subData.body.map(b => ({ from: b.from, to: b.to, text: b.content }));
-  return { ok: true, subtitle: lines, lan: pick.lan };
+
+  // 获取字幕的三种方法
+  let subData = null;
+  let subLan = '';
+
+  // Method 1: x/player/pagelist?aid=&cid= (部分视频在此有字幕信息)
+  for (const [url, extractFn] of [
+    [`https://api.bilibili.com/x/player/v2?aid=${aid}&cid=${cid}`,
+     (d) => d?.data?.subtitle?.subtitles],
+    [`https://api.bilibili.com/x/web-interface/view?aid=${aid}`,
+     (d) => d?.data?.subtitle?.list],
+  ]) {
+    try {
+      const res = await request(url, { method: 'GET', headers: hdrs });
+      const text = await res.body.text();
+      let d;
+      try { d = JSON.parse(text); } catch { continue; }
+      const subs = extractFn(d);
+      if (subs?.length) {
+        const pick = subs.find(s => s.lan === 'ai-zh') || subs.find(s => s.lan?.startsWith('zh')) || subs[0];
+        if (pick?.subtitle_url) {
+          subLan = pick.lan;
+          const subUrl = pick.subtitle_url.startsWith('//') ? `https:${pick.subtitle_url}` : pick.subtitle_url;
+          subData = await fetchJSON(subUrl);
+          if (subData?.body?.length) break;
+        }
+      }
+    } catch {}
+  }
+
+  if (subData?.body?.length) {
+    return {
+      ok: true,
+      subtitle: subData.body.map(b => ({ from: b.from, to: b.to, text: b.content })),
+      lan: subLan,
+    };
+  }
+
+  // Method 2: 直接从B站CDN获取AI字幕（字幕ID可以从页面提取）
+  // 还可以尝试从视频的__NEXT_DATA__或__INITIAL_STATE__中提取
+  try {
+    const html = await fetchUrl(`https://www.bilibili.com/video/BV${aid.startsWith('BV') ? aid : ''}`);
+    // B站HTML中可能包含字幕URL
+    const match = html.match(/"subtitle_url":"([^"]+)"/);
+    if (match) {
+      const subUrl = match[1].replace(/\\/g, '');
+      const fullUrl = subUrl.startsWith('//') ? `https:${subUrl}` : subUrl;
+      const data = await fetchJSON(fullUrl);
+      if (data?.body?.length) {
+        return { ok: true, subtitle: data.body.map(b => ({ from: b.from, to: b.to, text: b.content })), lan: 'ai-zh' };
+      }
+    }
+  } catch {}
+
+  return { ok: false, reason: 'no_subtitle' };
 }
 
 export function sliceSubtitleAround(subtitle, seconds, windowSec = 15) {
@@ -197,35 +238,60 @@ export async function getUpVideosFromHtml(mid) {
   } catch { return []; }
 }
 
-/**
- * B站扫码登录
- */
+import QRCode from 'qrcode';
 
-/** 获取登录二维码 */
+/**
+ * B站扫码登录（服务端生成二维码，无需外部QR API）
+ */
 export async function getQRCode() {
   const data = await fetchJSON('https://passport.bilibili.com/x/passport-login/web/qrcode/generate');
   if (!data || data.code !== 0) throw new Error('获取二维码失败');
-  return {
-    url: data.data.url,
-    qrcodeKey: data.data.qrcode_key,
-  };
+  const qrUrl = data.data.url;
+  const qrcodeKey = data.data.qrcode_key;
+  // 服务端生成二维码图片 base64，高容错便于手机扫描
+  const qrImage = await QRCode.toDataURL(qrUrl, { width: 280, margin: 3, errorCorrectionLevel: 'H', color: { dark: '#000', light: '#fff' } });
+  return { url: qrUrl, qrcodeKey, qrImage };
 }
 
 /** 轮询扫码状态 */
 export async function pollQRCode(qrcodeKey) {
-  const data = await fetchJSON(`https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${qrcodeKey}`);
+  const data = await fetchJSON(`https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${encodeURIComponent(qrcodeKey)}`);
   if (!data || data.code !== 0) return { status: 'error', message: '轮询失败' };
-  const statusCode = data.data?.code;
-  // 0=已登录, 86101=未扫码, 86090=已扫码未确认, 86038=过期
-  if (statusCode === 0) {
-    // 登录成功，从 cookie_info 提取 SESSDATA
+  const code = data.data?.code;
+  if (code === 0) {
+    // 登录成功，提取 SESSDATA
     const cookies = data.data?.cookie_info?.cookies || [];
-    const sessdataCookie = cookies.find(c => c.name === 'SESSDATA');
-    const sessdata = sessdataCookie?.value || '';
-    // 如果 cookie_info 中没有，尝试从 setCookie 头找（备用）
-    return { status: 'ok', sessdata: sessdata || '', refreshToken: data.data.refresh_token || '' };
+    const sessdata = cookies.find(c => c.name === 'SESSDATA')?.value || '';
+    return { status: 'ok', sessdata, refreshToken: data.data.refresh_token || '' };
   }
-  if (statusCode === 86038) return { status: 'expired', message: '二维码已过期' };
-  if (statusCode === 86090) return { status: 'scanned', message: '已扫码，请在手机上确认' };
+  if (code === 86038) return { status: 'expired', message: '二维码已过期，请刷新重试' };
+  if (code === 86090) return { status: 'scanned', message: '已扫码，请在手机上确认' };
   return { status: 'waiting', message: '等待扫码...' };
+}
+
+/**
+ * 获取 B 站视频播放地址（支持 1080P+）
+ * 需要有效 SESSDATA 才能获取高清画质
+ */
+export async function getPlayUrl(bvid, qn = 80, sessdata = '') {
+  const hdrs = { ...HEADERS };
+  if (sessdata) hdrs.Cookie = `SESSDATA=${sessdata}`;
+
+  const info = await getVideoInfo(bvid);
+  const cid = info.pages[0]?.cid;
+  if (!cid) throw new Error('无法获取视频 cid');
+
+  const data = await fetchJSON(
+    `https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${cid}&qn=${qn}&fourk=1&fnver=0&fnval=4048`,
+    hdrs,
+  );
+  if (!data || data.code !== 0) throw new Error(`获取播放地址失败: ${data?.message}`);
+  const d = data.data;
+  return {
+    quality: d.quality,
+    acceptQuality: d.accept_quality || [],
+    acceptDescription: d.accept_description || [],
+    videoUrls: (d.durl || []).map(u => ({ url: u.url, backupUrl: u.backup_url?.[0], size: u.size })),
+    dash: d.dash ? { video: d.dash.video?.slice(0, 1), audio: d.dash.audio?.slice(0, 1) } : null,
+  };
 }

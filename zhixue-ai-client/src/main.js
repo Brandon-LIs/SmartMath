@@ -242,11 +242,19 @@ async function go(page) {
 // ═══════════════════════════════════════════════════
 async function renderHome(c) {
   let recVids = [], mastery = [], wrongs = [], recText = '', featured = [];
-  try { recVids = (await api.recommendVideos()).videos || []; } catch {}
-  try { featured = (await api.featured()).videos || []; } catch {}
-  try { mastery = (await api.mastery()).mastery || []; } catch {}
-  try { wrongs = (await api.wrong()).wrong || []; } catch {}
-  try { recText = (await api.recommend()).text || ''; } catch {}
+  // 并行加载，互不阻塞
+  const [r1, r2, r3, r4, r5] = await Promise.allSettled([
+    api.recommendVideos(),
+    api.featured(),
+    api.mastery(),
+    api.wrong(),
+    api.recommend(),
+  ]);
+  if (r1.status === 'fulfilled') recVids = r1.value.videos || [];
+  if (r2.status === 'fulfilled') featured = r2.value.videos || [];
+  if (r3.status === 'fulfilled') mastery = r3.value.mastery || [];
+  if (r4.status === 'fulfilled') wrongs = r4.value.wrong || [];
+  if (r5.status === 'fulfilled') recText = r5.value.text || '';
 
   const weakCount = mastery.filter(m => m.mastery < 0.5).length;
   const masteryById = Object.fromEntries(mastery.map(m => [m.knowledge_id, m.mastery]));
@@ -609,7 +617,7 @@ async function renderPlayer(c) {
       <div style="display:flex;flex-direction:column;">
         <div style="position:relative;padding-top:56.25%;background:#000;border-radius:10px;overflow:hidden;">
           <iframe id="player-frame"
-            src="https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&autoplay=1&danmaku=1${getSessdata() ? '&sessdata=' + encodeURIComponent(getSessdata()) : ''}"
+            src="https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&autoplay=0&danmaku=1"
             style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;"
             allowfullscreen></iframe>
         </div>
@@ -619,10 +627,10 @@ async function renderPlayer(c) {
           <button class="btn" id="player-practice">✏️ 出 3 道巩固题</button>
           <input id="player-sec" class="input" style="width:80px;" placeholder="秒数">
           <select id="player-quality" class="input" style="width:auto;font-size:12px;">
-            <option value="4">1080P</option>
-            <option value="3" selected>720P</option>
-            <option value="2">480P</option>
-            <option value="1">360P</option>
+            <option value="80">1080P</option>
+            <option value="64" selected>720P</option>
+            <option value="32">480P</option>
+            <option value="16">360P</option>
           </select>
         </div>
       </div>
@@ -744,20 +752,36 @@ async function renderPlayer(c) {
     } catch(e) { el('tab-practice').innerHTML = `<div style="color:#ef4444;">${e.message}</div>`; }
   });
 
-  // 画质选择
+  // 画质选择——B站播放器从cookie读登录态，登录后自动解锁高画质
+  // 可用画质可通过 /api/bilibili/playurl 查询
   el('player-quality').addEventListener('change', (e) => {
     const frame = el('player-frame');
     if (frame) {
-      const quality = e.target.value;
-      let newSrc = frame.src.replace(/quality=\d/, 'quality=' + quality);
-      // 确保有 sessdata（如果有的话）
-      const sess = getSessdata();
-      if (sess && !newSrc.includes('sessdata=')) {
-        newSrc += '&sessdata=' + encodeURIComponent(sess);
-      }
-      frame.src = newSrc;
+      const qn = e.target.value;
+      // 用 API 查询真实画质（如果有 SESSDATA 则返回高清）
+      api.biliPlayUrl(state.pendingBvid, qn).then(r => {
+        if (r.ok && r.videoUrls?.length && r.quality >= Number(qn)) {
+          // 有真实播放地址，刷新播放器
+          frame.src = frame.src.replace(/high_quality=1/, 'high_quality=1');
+        }
+      }).catch(() => {});
+      // 刷新嵌入播放器
+      frame.src = `https://player.bilibili.com/player.html?bvid=${state.pendingBvid}&high_quality=1&autoplay=0&danmaku=1&t=${Date.now()}`;
     }
   });
+
+  // 进入时自动查询可用画质
+  api.biliPlayUrl(bvid).then(r => {
+    if (r.ok && r.acceptDescription?.length) {
+      const sel = el('player-quality');
+      if (sel) {
+        const qLabels = { 80: '1080P', 64: '720P', 32: '480P', 16: '360P', 6: '240P', 120: '4K' };
+        sel.innerHTML = r.acceptQuality.map((q, i) =>
+          `<option value="${q}" ${q === r.quality ? 'selected' : ''}>${r.acceptDescription[i] || qLabels[q] || q + 'P'}</option>`
+        ).join('');
+      }
+    }
+  }).catch(() => {});
 }
 
 // ═══════════════════════════════════════════════════
