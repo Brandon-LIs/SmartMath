@@ -259,28 +259,61 @@ export async function getUpVideosFromHtml(mid) {
 
 import QRCode from 'qrcode';
 
+// B站 passport 登录需要保持 Cookie 状态（跨请求）
+let _passportCookies = '';
+
+async function passportFetch(url) {
+  const hdrs = {
+    'User-Agent': UA,
+    'Referer': 'https://www.bilibili.com/',
+    'Origin': 'https://passport.bilibili.com',
+  };
+  if (_passportCookies) hdrs['Cookie'] = _passportCookies;
+  const res = await request(url, { method: 'GET', headers: hdrs });
+  // 捕获 Set-Cookie 用于后续请求
+  const setCookie = res.headers['set-cookie'];
+  if (setCookie) {
+    const cookies = Array.isArray(setCookie) ? setCookie : [setCookie];
+    for (const c of cookies) {
+      const nameVal = c.split(';')[0];
+      const parts = nameVal.split('=');
+      if (parts.length >= 2 && !nameVal.includes('DELETED')) {
+        const existing = _passportCookies ? _passportCookies.split('; ').filter(s => !s.startsWith(parts[0] + '=')) : [];
+        existing.push(nameVal);
+        _passportCookies = existing.join('; ');
+      }
+    }
+  }
+  const text = await res.body.text();
+  try { return JSON.parse(text); } catch { return null; }
+}
+
 /**
  * B站扫码登录（服务端生成二维码，无需外部QR API）
  */
 export async function getQRCode() {
-  const data = await fetchJSON('https://passport.bilibili.com/x/passport-login/web/qrcode/generate');
+  _passportCookies = ''; // 重置
+  const data = await passportFetch('https://passport.bilibili.com/x/passport-login/web/qrcode/generate');
   if (!data || data.code !== 0) throw new Error('获取二维码失败');
   const qrUrl = data.data.url;
   const qrcodeKey = data.data.qrcode_key;
-  // 服务端生成二维码图片 base64，高容错便于手机扫描
   const qrImage = await QRCode.toDataURL(qrUrl, { width: 280, margin: 3, errorCorrectionLevel: 'H', color: { dark: '#000', light: '#fff' } });
   return { url: qrUrl, qrcodeKey, qrImage };
 }
 
 /** 轮询扫码状态 */
 export async function pollQRCode(qrcodeKey) {
-  const data = await fetchJSON(`https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${encodeURIComponent(qrcodeKey)}`);
+  const data = await passportFetch(`https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${encodeURIComponent(qrcodeKey)}`);
   if (!data || data.code !== 0) return { status: 'error', message: '轮询失败' };
   const code = data.data?.code;
   if (code === 0) {
-    // 登录成功，提取 SESSDATA
     const cookies = data.data?.cookie_info?.cookies || [];
-    const sessdata = cookies.find(c => c.name === 'SESSDATA')?.value || '';
+    let sessdata = cookies.find(c => c.name === 'SESSDATA')?.value || '';
+    // 部分新版 B站 API 可能将 SESSDATA 放在 URL 参数中
+    if (!sessdata && data.data?.url) {
+      const u = new URL(data.data.url);
+      sessdata = u.searchParams.get('SESSDATA') || u.searchParams.get('sessdata') || '';
+    }
     return { status: 'ok', sessdata, refreshToken: data.data.refresh_token || '' };
   }
   if (code === 86038) return { status: 'expired', message: '二维码已过期，请刷新重试' };
