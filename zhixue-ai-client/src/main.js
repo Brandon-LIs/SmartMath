@@ -683,28 +683,31 @@ async function renderPlayer(c) {
 
   const loaded = await loadVideo(80);
   if (!loaded) {
-    overlay.innerHTML = `
-      <div style="text-align:center;padding:30px;">
-        <div style="font-size:48px;margin-bottom:12px;">🎬</div>
-        <div style="font-weight:600;font-size:16px;">登录 B站 后享受高清画质</div>
-        <div style="font-size:12px;color:#aaa;margin:8px 0;">当前画质受限 · 可点击下方按钮配置</div>
-        <button class="btn btn-primary" id="player-bili-login" style="font-size:13px;padding:8px 20px;">🔑 登录 B站</button>
-        <div style="font-size:11px;color:#666;margin-top:8px;">或以受限画质继续播放</div>
-        <button class="btn" id="player-play-low" style="font-size:12px;margin-top:4px;">继续播放（低画质）</button>
-      </div>`;
-    el('player-bili-login').addEventListener('click', showSettings);
-    el('player-play-low').addEventListener('click', async () => {
-      const ok = await loadVideo(16);
-      if (!ok) {
+    // 自动尝试低画质（无需登录即可播放）
+    const lowLoaded = await loadVideo(16);
+    if (lowLoaded) {
+      el('player-msg').textContent = '当前为低画质（360P），登录B站可解锁高清';
+    } else {
+      // 低画质也失败，显示登录提示 + iframe 兜底
+      overlay.innerHTML = `
+        <div style="text-align:center;padding:30px;">
+          <div style="font-size:48px;margin-bottom:12px;">🎬</div>
+          <div style="font-weight:600;font-size:16px;">直接播放（嵌入B站播放器）</div>
+          <div style="font-size:12px;color:#aaa;margin:8px 0;">画质受限 · 登录B站可解锁高清</div>
+          <button class="btn btn-primary" id="player-bili-login" style="font-size:13px;padding:8px 20px;margin-bottom:6px;">🔑 登录 B站</button>
+          <div><button class="btn" id="player-play-embed" style="font-size:12px;">▶ 直接播放</button></div>
+        </div>`;
+      el('player-bili-login').addEventListener('click', showSettings);
+      el('player-play-embed').addEventListener('click', () => {
         overlay.style.display = 'none';
         video.style.display = 'none';
         const container = video.parentElement;
         container.style.position = 'relative';
         container.style.paddingTop = '56.25%';
-        container.innerHTML = '<iframe src="https://player.bilibili.com/player.html?bvid=' + bvid + '&high_quality=1&autoplay=0&danmaku=1" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;" allowfullscreen></iframe>';
+        container.innerHTML = '<iframe src="https://player.bilibili.com/player.html?bvid=' + bvid + '&high_quality=1&autoplay=1&danmaku=1" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;" allowfullscreen></iframe>';
         el('player-msg').textContent = '使用嵌入播放器（画质受限）';
-      }
-    });
+      });
+    }
   }
 
   el('player-quality').addEventListener('change', async (e) => {
@@ -896,16 +899,17 @@ async function renderPapers(c) {
           <label style="font-size:12px;color:#64748b;">题量</label>
           <input id="p-count" type="number" value="6" min="3" max="20" class="input">
         </div>
-        <button class="btn btn-primary" id="p-gen" style="width:100%;">命题 →</button>
+        <button class="btn btn-primary" id="p-gen" style="width:100%;">📝 命题（流式输出）</button>
+        <button class="btn" id="p-gen-quick" style="width:100%;margin-top:4px;font-size:12px;">⚡ 快速综合出卷</button>
         <div id="p-list" style="margin-top:10px;"></div>
       </div>
       <div class="card card-pad" style="overflow:auto;">
-        <div style="display:flex;justify-content:space-between;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
           <h3>试卷预览</h3>
-          <div><button class="btn" id="p-pdf">导出 PDF</button></div>
+          <button class="btn btn-primary" id="p-pdf">📄 导出 PDF</button>
         </div>
-        <div id="p-content" class="markdown" style="font-size:13px;margin-top:8px;">
-          选择知识点并点"命题"
+        <div id="p-content" class="markdown" style="font-size:13px;margin-top:8px;min-height:200px;">
+          <div style="color:#94a3b8;text-align:center;padding:40px;">选择知识点并点"命题"，AI 将流式输出试卷内容</div>
         </div>
       </div>
     </div>
@@ -922,22 +926,36 @@ async function renderPapers(c) {
   });
 
   let currentMD = '';
+  async function doGenerate(ids) {
+    const btn = el('p-gen');
+    btn.textContent = '命题中...'; btn.disabled = true;
+    el('p-content').innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> AI 命题中（流式输出）...';
+    currentMD = '';
+    try {
+      await api.paperStream({ knowledgeIds: ids, count: Number(el('p-count').value) || 6 }, (delta) => {
+        currentMD += delta;
+        const d = el('p-content');
+        d.innerHTML = '<div class="markdown" style="font-size:13px;"></div>';
+        d.firstChild._mdBuf = currentMD;
+        renderMarkdown(d.firstChild, currentMD);
+      });
+    } catch(e) { el('p-content').innerHTML = '❌ ' + e.message; }
+    btn.textContent = '📝 命题（流式输出）'; btn.disabled = false;
+  }
+
   el('p-gen').addEventListener('click', async () => {
     const ids = [...kps.querySelectorAll('input:checked')].map(i => i.value);
-    if (!ids.length) return alert('至少选1个知识点');
-    el('p-gen').textContent = '命题中...'; el('p-gen').disabled = true;
-    try {
-      const r = await api.generatePaper({ knowledgeIds: ids, count: Number(el('p-count').value) || 6 });
-      currentMD = r.paper.content;
-      const d = el('p-content');
-      renderMarkdown(d, currentMD);
-    } catch(e) { el('p-content').innerHTML = `❌ ${e.message}`; }
-    el('p-gen').textContent = '命题 →'; el('p-gen').disabled = false;
+    if (!ids.length) return alert('请至少选1个知识点，或点"快速综合出卷"');
+    await doGenerate(ids);
+  });
+
+  el('p-gen-quick').addEventListener('click', async () => {
+    await doGenerate([]);
   });
 
   el('p-pdf').addEventListener('click', () => {
     if (!currentMD) return alert('请先生成试卷');
-    downloadPDF(currentMD);
+    printPaper(currentMD);
   });
 
   try {
@@ -955,25 +973,29 @@ async function renderPapers(c) {
 // 工具函数
 // ═══════════════════════════════════════════════════
 
-function downloadPDF(md) {
-  const { jsPDF } = window.jspdf || {};
-  if (!jsPDF) { alert('jsPDF 未加载'); return; }
-  const tmp = document.createElement('div');
-  tmp.style.cssText = 'width:780px;padding:30px;background:#fff;position:absolute;left:-9999px;top:0;font-size:14px;line-height:1.7;';
-  tmp.innerHTML = parseMd(md);
-  document.body.appendChild(tmp);
-  // Trigger KaTeX
-  renderMarkdown(tmp, md);
-  setTimeout(async () => {
-    try {
-      const canvas = await html2canvas(tmp, { scale: 2, useCORS: true });
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const w = 210;
-      const h = canvas.height * w / canvas.width;
-      pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, w, h);
-      pdf.save('zhixue-practice.pdf');
-    } finally { document.body.removeChild(tmp); }
-  }, 500);
+function printPaper(md) {
+  const w = window.open('', '_blank');
+  const escaped = JSON.stringify(md);
+  w.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8">' +
+    '<link rel="stylesheet" href="https://cdn.jsdmirror.cn/npm/katex@0.16.11/dist/katex.min.css">' +
+    '<script src="https://cdn.jsdmirror.cn/npm/katex@0.16.11/dist/katex.min.js"><\/script>' +
+    '<script src="https://cdn.jsdmirror.cn/npm/katex@0.16.11/dist/contrib/auto-render.min.js"><\/script>' +
+    '<style>body{font-family:"Times New Roman","SimSun",serif;max-width:780px;margin:0 auto;padding:40px;font-size:14pt;line-height:1.8;color:#1a2640;}' +
+    'h1{text-align:center;font-size:22pt;margin-bottom:8px;}h2{font-size:16pt;border-bottom:2px solid #333;padding-bottom:4px;margin-top:28px;}' +
+    'h3{font-size:14pt;margin-top:20px;}p{margin:8px 0;}ul{padding-left:24px;}li{margin:4px 0;}' +
+    '.math-block{text-align:center;margin:12px 0;}@media print{body{padding:20mm 15mm;}}<\/style></head><body>' +
+    '<h1>\u667a\u5b66AI \u00b7 \u7ec3\u4e60\u5377</h1><div id="content"></div><script>' +
+    'var md=' + escaped + ';' +
+    'function e(s){return s.replace(/&/g,"&").replace(/</g,"<").replace(/>/g,">");}' +
+    'function r(md){var h=e(md);' +
+    'h=h.replace(/^### (.+)$/gm,"<h3>$1</h3>");h=h.replace(/^## (.+)$/gm,"<h2>$1</h2>");' +
+    'h=h.replace(/\\*\\*(.+?)\\*\\*/g,"<strong>$1</strong>");h=h.replace(/^- (.+)$/gm,"<li>$1</li>");' +
+    'h=h.replace(/(<li>[\\s\\S]*?<\\/li>)/g,"<ul>$1</ul>");h=h.replace(/\\n\\n/g,"</p><p>");' +
+    'return "<p>"+h+"</p>";}' +
+    'document.getElementById("content").innerHTML=r(md);' +
+    'if(window.renderMathInElement){renderMathInElement(document.body,{delimiters:[{left:"$$",right:"$$",display:true},{left:"$",right:"$",display:false}]});}' +
+    'setTimeout(function(){window.print();},500);<\/script></body></html>');
+  w.document.close();
 }
 
 // ═══════════════════════════════════════════════════

@@ -108,49 +108,87 @@ export async function getSubtitle(aid, cid, sessdata, bvid) {
   const hdrs = { ...HEADERS };
   if (sessdata) hdrs.Cookie = `SESSDATA=${sessdata}`;
 
-  // 获取字幕的三种方法
   let subData = null;
   let subLan = '';
+  let subSource = '';
 
-  // Method 1: x/player/v2 API (最可靠)
-  for (const [url, extractFn] of [
-    [`https://api.bilibili.com/x/player/v2?aid=${aid}&cid=${cid}`,
-     (d) => d?.data?.subtitle?.subtitles],
-    [`https://api.bilibili.com/x/web-interface/view?aid=${aid}`,
-     (d) => d?.data?.subtitle?.list],
-  ]) {
+  // 优先使用 bvid+cid 调用 player/v2（最准确）
+  if (bvid) {
     try {
-      const res = await request(url, { method: 'GET', headers: hdrs });
+      const res = await request(
+        `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`,
+        { method: 'GET', headers: hdrs }
+      );
       const text = await res.body.text();
-      let d;
-      try { d = JSON.parse(text); } catch { continue; }
-      const subs = extractFn(d);
+      const d = JSON.parse(text);
+      const subs = d?.data?.subtitle?.subtitles;
       if (subs?.length) {
         const pick = subs.find(s => s.lan === 'ai-zh') || subs.find(s => s.lan?.startsWith('zh')) || subs[0];
         if (pick?.subtitle_url) {
           subLan = pick.lan;
+          subSource = 'player_v2_bvid';
           const subUrl = pick.subtitle_url.startsWith('//') ? `https:${pick.subtitle_url}` : pick.subtitle_url;
           subData = await fetchJSON(subUrl);
-          if (subData?.body?.length) break;
+          if (subData?.body?.length) {
+            subData._source = subSource;
+            subData._lan = subLan;
+          }
         }
       }
     } catch {}
   }
 
-  if (subData?.body?.length) {
-    return {
-      ok: true,
-      subtitle: subData.body.map(b => ({ from: b.from, to: b.to, text: b.content })),
-      lan: subLan,
-    };
+  // Method 1b: 用 aid 作为回退
+  if (!subData?.body?.length) {
+    for (const [url, extractFn] of [
+      [`https://api.bilibili.com/x/player/v2?aid=${aid}&cid=${cid}`,
+       (d) => d?.data?.subtitle?.subtitles],
+      [`https://api.bilibili.com/x/web-interface/view?aid=${aid}`,
+       (d) => d?.data?.subtitle?.list],
+    ]) {
+      try {
+        const res = await request(url, { method: 'GET', headers: hdrs });
+        const text = await res.body.text();
+        let d;
+        try { d = JSON.parse(text); } catch { continue; }
+        const subs = extractFn(d);
+        if (subs?.length) {
+          const pick = subs.find(s => s.lan === 'ai-zh') || subs.find(s => s.lan?.startsWith('zh')) || subs[0];
+          if (pick?.subtitle_url) {
+            subLan = pick.lan;
+            subSource = 'player_v2_aid';
+            const subUrl = pick.subtitle_url.startsWith('//') ? `https:${pick.subtitle_url}` : pick.subtitle_url;
+            subData = await fetchJSON(subUrl);
+            if (subData?.body?.length) break;
+          }
+        }
+      } catch {}
+    }
   }
 
-  // Method 2: 从视频页面 HTML 的 __INITIAL_STATE__ 中提取字幕
+  // 验证字幕内容合理性
+  if (subData?.body?.length) {
+    const segments = subData.body
+      .filter(b => b.content && b.content.trim().length > 1)
+      .map(b => ({ from: b.from, to: b.to, text: b.content.trim() }));
+    const totalText = segments.map(s => s.text).join('');
+    // 至少 5 条字幕且总文字 >= 50 字
+    if (segments.length >= 5 && totalText.length >= 50) {
+      return {
+        ok: true,
+        subtitle: segments,
+        lan: subLan,
+        preview: segments.slice(0, 3).map(s => s.text).join(' / '),
+      };
+    }
+  }
+
+  // Method 2: 从视频页面 HTML 提取
   if (bvid) {
     try {
       const html = await fetchUrl(`https://www.bilibili.com/video/${bvid}`);
-      // 尝试从 __INITIAL_STATE__ 中提取
-      const stateMatch = html.match(/window\.__INITIAL_STATE__\s*=\s*({.+?});\s*</);
+      // 匹配 __INITIAL_STATE__（用更稳健的正则）
+      const stateMatch = html.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\})\s*;\s*\n/);
       if (stateMatch) {
         try {
           const state = JSON.parse(stateMatch[1]);
@@ -161,26 +199,21 @@ export async function getSubtitle(aid, cid, sessdata, bvid) {
               const subUrl = pick.subtitle_url.startsWith('//') ? `https:${pick.subtitle_url}` : pick.subtitle_url;
               const data = await fetchJSON(subUrl);
               if (data?.body?.length) {
-                return { ok: true, subtitle: data.body.map(b => ({ from: b.from, to: b.to, text: b.content })), lan: pick.lan };
+                const segments = data.body
+                  .filter(b => b.content && b.content.trim().length > 1)
+                  .map(b => ({ from: b.from, to: b.to, text: b.content.trim() }));
+                if (segments.length >= 5) {
+                  return { ok: true, subtitle: segments, lan: pick.lan, preview: segments.slice(0, 3).map(s => s.text).join(' / ') };
+                }
               }
             }
           }
         } catch {}
       }
-      // 回退：正则匹配 subtitle_url
-      const urlMatch = html.match(/"subtitle_url":"([^"]+)"/);
-      if (urlMatch) {
-        const subUrl = urlMatch[1].replace(/\\/g, '');
-        const fullUrl = subUrl.startsWith('//') ? `https:${subUrl}` : subUrl;
-        const data = await fetchJSON(fullUrl);
-        if (data?.body?.length) {
-          return { ok: true, subtitle: data.body.map(b => ({ from: b.from, to: b.to, text: b.content })), lan: 'ai-zh' };
-        }
-      }
     } catch {}
   }
 
-  return { ok: false, reason: 'no_subtitle' };
+  return { ok: false, reason: 'no_subtitle', aid, cid };
 }
 
 export function sliceSubtitleAround(subtitle, seconds, windowSec = 15) {
@@ -334,7 +367,7 @@ export async function getPlayUrl(bvid, qn = 80, sessdata = '') {
   if (!cid) throw new Error('无法获取视频 cid');
 
   const data = await fetchJSON(
-    `https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${cid}&qn=${qn}&fourk=1&fnver=0&fnval=4048`,
+    `https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${cid}&qn=${qn}&fourk=1&fnver=0&fnval=0&platform=html5`,
     hdrs,
   );
   if (!data || data.code !== 0) throw new Error(`获取播放地址失败: ${data?.message}`);
@@ -344,6 +377,6 @@ export async function getPlayUrl(bvid, qn = 80, sessdata = '') {
     acceptQuality: d.accept_quality || [],
     acceptDescription: d.accept_description || [],
     videoUrls: (d.durl || []).map(u => ({ url: u.url, backupUrl: u.backup_url?.[0], size: u.size })),
-    dash: d.dash ? { video: d.dash.video?.slice(0, 1), audio: d.dash.audio?.slice(0, 1) } : null,
+    dash: null,
   };
 }

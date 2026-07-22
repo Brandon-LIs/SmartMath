@@ -1,12 +1,15 @@
 import { Router } from 'express';
+import { writeFileSync, readFileSync } from 'fs';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import { flattenPoints, findPoint } from '../services/knowledge_graph.js';
-import { listVideos, getVideo, searchLocal, getAllUPs, getChapters, getTotalCount } from '../services/bilibili_videos.js';
+import { listVideos, getVideo, searchLocal, getAllUPs, getChapters, getTotalCount, clearVideoCache } from '../services/bilibili_videos.js';
 import {
-  getVideoInfo, getSubtitle, sliceSubtitleAround, subtitleToText, describeFrame, parseBvid, searchBilibili, getQRCode, pollQRCode, getPlayUrl,
+  getVideoInfo, getSubtitle, sliceSubtitleAround, subtitleToText, describeFrame, parseBvid, searchBilibili, getQRCode, pollQRCode, getPlayUrl, getUpVideos,
 } from '../services/bilibili.js';
 import { stmts, db } from '../services/db.js';
 import {
-  generateNote, streamVideoQA, generatePaper, generateVideoFullNote, recommendNext,
+  generateNote, streamVideoQA, generatePaper, generatePaperStream, generateVideoFullNote, recommendNext,
 } from '../services/workflows.js';
 import { recommendVideos, aiSearchVideos } from '../services/recommend.js';
 import { visionChat, solveMathImage } from '../services/minimax.js';
@@ -175,6 +178,74 @@ router.post('/papers/generate', async (req, res, next) => {
     stmts.savePaper.run(u.id, '练习卷 ' + new Date().toLocaleString('zh-CN'), JSON.stringify(knowledgeIds || []), u.level, md, md, Date.now());
     const id = db.prepare('SELECT last_insert_rowid() as id').get().id;
     res.json({ ok: true, paper: { id, content: md } });
+  } catch (e) { next(e); }
+});
+
+// SSE 流式出卷
+router.post('/papers/generate-stream', async (req, res, next) => {
+  try {
+    const { knowledgeIds, count } = req.body || {};
+    const u = req.user;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    let full = '';
+    await generatePaperStream({ knowledgeIds, count, level: u.level, track: u.track }, (t) => {
+      full += t;
+      res.write(`data: ${JSON.stringify({ delta: t })}\n\n`);
+    });
+    stmts.savePaper.run(u.id, '练习卷 ' + new Date().toLocaleString('zh-CN'), JSON.stringify(knowledgeIds || []), u.level, full, full, Date.now());
+    res.write(`event: done\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+    res.end();
+  } catch (e) { next(e); }
+});
+
+// 导入B站UP主全部视频到本地视频库
+router.post('/videos/import-up', async (req, res, next) => {
+  try {
+    const { mid, upName } = req.body || {};
+    if (!mid && !upName) return res.status(400).json({ ok: false, error: '需要 mid 或 upName' });
+    // 空间 API 被风控，改用搜索 API
+    let allVids = [];
+    let searchKey = upName || `mid:${mid}`;
+    for (let p = 1; p <= 5; p++) {
+      try {
+        const results = await searchBilibili(searchKey, p, 'click');
+        const filtered = upName ? results.filter(v => v.author === upName) : results;
+        if (!filtered.length) break;
+        allVids.push(...filtered);
+      } catch { break; }
+    }
+    // 去重
+    const seen = new Set();
+    const videos = allVids.filter(v => { if (seen.has(v.bvid)) return false; seen.add(v.bvid); return true; });
+    if (!videos.length) return res.json({ ok: true, added: 0, message: '搜索未找到视频' });
+    const __dirname = dirname(fileURLToPath(import.meta.url));
+    const dataPath = join(__dirname, '../services/bilibili_videos_data.json');
+    let existing = [];
+    try { existing = JSON.parse(readFileSync(dataPath, 'utf-8')); } catch {}
+    const existingBvids = new Set(existing.map(v => v.bvid));
+    let added = 0;
+    for (const v of videos) {
+      if (existingBvids.has(v.bvid)) continue;
+      existing.push({
+        id: 'imp_' + v.bvid,
+        bvid: v.bvid,
+        title: v.title,
+        up: upName || '导入UP主',
+        chapter: '综合',
+        level: 'exam',
+        cover: v.pic || '',
+        duration: v.duration || 0,
+        play: v.play || 0,
+        description: v.description || '',
+        knowledge_ids: [],
+      });
+      added++;
+    }
+    writeFileSync(dataPath, JSON.stringify(existing, null, 2), 'utf-8');
+    clearVideoCache();
+    res.json({ ok: true, added, total: existing.length });
   } catch (e) { next(e); }
 });
 

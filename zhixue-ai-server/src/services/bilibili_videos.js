@@ -48,6 +48,10 @@ export function getAllUPs() {
   return [...new Set(getData().map(v => v.up).filter(Boolean))];
 }
 
+export function clearVideoCache() {
+  _cached = null;
+}
+
 export function getChapters() {
   return [...new Set(getData().map(v => v.chapter).filter(Boolean))];
 }

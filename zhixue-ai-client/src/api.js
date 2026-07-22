@@ -85,6 +85,8 @@ api.videoNoteSSE = (b, cb) => ssePost('/notes/video-full', b, cb);
 api.qaStream = (b, cb) => ssePost('/qa/stream', b, cb);
 api.subtitleSlice = (b) => http('/bilibili/subtitle-slice', { method: 'POST', body: b });
 api.generatePaper = (b) => http('/papers/generate', { method: 'POST', body: b });
+api.paperStream = (b, cb) => ssePost('/papers/generate-stream', b, cb);
+api.importUp = (b) => http('/videos/import-up', { method: 'POST', body: b });
 api.listPapers = () => http('/papers');
 api.getPaper = (id) => http('/papers/' + id);
 api.mastery = () => http('/mastery');

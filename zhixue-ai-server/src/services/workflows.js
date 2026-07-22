@@ -114,10 +114,14 @@ ${videoTranscript ? `- 视频字幕概要：\n${videoTranscript.slice(0, 3000)}`
  * 禁止 AI 瞎编题目，要求基于知识点核心模型出变式
  */
 export async function generatePaper({ knowledgeIds, level, track, count }) {
+  return generatePaperStream({ knowledgeIds, level, track, count });
+}
+
+export async function generatePaperStream({ knowledgeIds, level, track, count }, onToken) {
   const kps = (knowledgeIds || []).map(findPoint).filter(Boolean);
-  const kidsBrief = kps.map(k =>
+  const kidsBrief = kps.length ? kps.map(k =>
     `- ${k.chapter}/${k.name}（${k.level}/${k.difficulty}）核心模型：${k.second_concl || '(待补充)'}`
-  ).join('\n');
+  ).join('\n') : '- 高中数学综合（自动选取核心考点）';
   const trackName = track === 'competition' ? '数学竞赛（联赛一试~二试）' : track === 'strengthen' ? '强基计划（校考+拓展）' : '高考同步';
 
   const messages = [
@@ -155,7 +159,10 @@ ${kidsBrief}
 <!-- META: {"summary":"...知识掌握建议","focus":"..."} -->`,
     },
   ];
-  return await chat('pro', messages, { temperature: 0.65, maxTokens: 6000 });
+  const stream = await chat('pro', messages, { temperature: 0.65, maxTokens: 6000, stream: true });
+  let full = '';
+  await streamToTokens(stream, (t) => { full += t; if (onToken) onToken(t); });
+  return full;
 }
 
 /**
