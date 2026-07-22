@@ -104,7 +104,7 @@ export async function getVideoInfo(bvid) {
   };
 }
 
-export async function getSubtitle(aid, cid, sessdata) {
+export async function getSubtitle(aid, cid, sessdata, bvid) {
   const hdrs = { ...HEADERS };
   if (sessdata) hdrs.Cookie = `SESSDATA=${sessdata}`;
 
@@ -112,7 +112,7 @@ export async function getSubtitle(aid, cid, sessdata) {
   let subData = null;
   let subLan = '';
 
-  // Method 1: x/player/pagelist?aid=&cid= (部分视频在此有字幕信息)
+  // Method 1: x/player/v2 API (最可靠)
   for (const [url, extractFn] of [
     [`https://api.bilibili.com/x/player/v2?aid=${aid}&cid=${cid}`,
      (d) => d?.data?.subtitle?.subtitles],
@@ -145,21 +145,40 @@ export async function getSubtitle(aid, cid, sessdata) {
     };
   }
 
-  // Method 2: 直接从B站CDN获取AI字幕（字幕ID可以从页面提取）
-  // 还可以尝试从视频的__NEXT_DATA__或__INITIAL_STATE__中提取
-  try {
-    const html = await fetchUrl(`https://www.bilibili.com/video/BV${aid.startsWith('BV') ? aid : ''}`);
-    // B站HTML中可能包含字幕URL
-    const match = html.match(/"subtitle_url":"([^"]+)"/);
-    if (match) {
-      const subUrl = match[1].replace(/\\/g, '');
-      const fullUrl = subUrl.startsWith('//') ? `https:${subUrl}` : subUrl;
-      const data = await fetchJSON(fullUrl);
-      if (data?.body?.length) {
-        return { ok: true, subtitle: data.body.map(b => ({ from: b.from, to: b.to, text: b.content })), lan: 'ai-zh' };
+  // Method 2: 从视频页面 HTML 的 __INITIAL_STATE__ 中提取字幕
+  if (bvid) {
+    try {
+      const html = await fetchUrl(`https://www.bilibili.com/video/${bvid}`);
+      // 尝试从 __INITIAL_STATE__ 中提取
+      const stateMatch = html.match(/window\.__INITIAL_STATE__\s*=\s*({.+?});\s*</);
+      if (stateMatch) {
+        try {
+          const state = JSON.parse(stateMatch[1]);
+          const subInfo = state?.videoData?.subtitle?.subtitles;
+          if (subInfo?.length) {
+            const pick = subInfo.find(s => s.lan === 'ai-zh') || subInfo.find(s => s.lan?.startsWith('zh')) || subInfo[0];
+            if (pick?.subtitle_url) {
+              const subUrl = pick.subtitle_url.startsWith('//') ? `https:${pick.subtitle_url}` : pick.subtitle_url;
+              const data = await fetchJSON(subUrl);
+              if (data?.body?.length) {
+                return { ok: true, subtitle: data.body.map(b => ({ from: b.from, to: b.to, text: b.content })), lan: pick.lan };
+              }
+            }
+          }
+        } catch {}
       }
-    }
-  } catch {}
+      // 回退：正则匹配 subtitle_url
+      const urlMatch = html.match(/"subtitle_url":"([^"]+)"/);
+      if (urlMatch) {
+        const subUrl = urlMatch[1].replace(/\\/g, '');
+        const fullUrl = subUrl.startsWith('//') ? `https:${subUrl}` : subUrl;
+        const data = await fetchJSON(fullUrl);
+        if (data?.body?.length) {
+          return { ok: true, subtitle: data.body.map(b => ({ from: b.from, to: b.to, text: b.content })), lan: 'ai-zh' };
+        }
+      }
+    } catch {}
+  }
 
   return { ok: false, reason: 'no_subtitle' };
 }

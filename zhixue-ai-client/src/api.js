@@ -5,6 +5,9 @@ const BASE = '/api';
 const SESSDATA_KEY = 'zhixue_bili_sessdata';
 function getSessdata() { return localStorage.getItem(SESSDATA_KEY) || ''; }
 
+const AUTH_TOKEN_KEY = 'zhixue_auth_token';
+function getAuthToken() { return localStorage.getItem(AUTH_TOKEN_KEY) || ''; }
+
 const API_CONFIG_KEY = 'zhixue_api_config';
 function getApiConfig() {
   try { return JSON.parse(localStorage.getItem(API_CONFIG_KEY) || '{}'); } catch { return {}; }
@@ -12,6 +15,8 @@ function getApiConfig() {
 
 async function http(path, opts) {
   const headers = { 'Content-Type': 'application/json', ...(opts?.headers || {}) };
+  const token = getAuthToken();
+  if (token) headers['X-Auth-Token'] = token;
   const sess = getSessdata();
   if (sess) headers['X-Bili-Sessdata'] = sess;
   // 传递用户自定义API配置

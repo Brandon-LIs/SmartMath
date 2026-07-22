@@ -90,7 +90,7 @@ router.post('/bilibili/subtitle', async (req, res, next) => {
     if (!page) return res.status(400).json({ ok: false, error: 'no page' });
     // 优先使用请求中传入的或 header 中的 SESSDATA
     const sd = sessdata || req.biliSessdata;
-    const sub = await getSubtitle(info.aid, page.cid, sd);
+    const sub = await getSubtitle(info.aid, page.cid, sd, bvid);
     res.json({ ok: sub.ok, subtitle: sub.subtitle || [], reason: sub.reason, info: { title: info.title, up: info.owner?.name } });
   } catch (e) { next(e); }
 });
@@ -102,7 +102,7 @@ router.get('/videos/:id/subtitle', async (req, res, next) => {
     const info = await getVideoInfo(v.bvid);
     const page = info.pages[0] || info.pages.find(p => p.page === Number(req.query.p)) || info.pages[0];
     const sd = req.query.sessdata || req.biliSessdata;
-    const sub = await getSubtitle(info.aid, page.cid, sd);
+    const sub = await getSubtitle(info.aid, page.cid, sd, v.bvid);
     res.json({
       ok: sub.ok, subtitle: sub.subtitle || [], reason: sub.reason,
       info: { title: info.title, up: info.owner?.name, pic: info.pic, bvid: info.bvid, cid: page.cid, duration: page.duration, part: page.part },

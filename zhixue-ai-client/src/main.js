@@ -22,86 +22,73 @@ const el = id => document.getElementById(id);
 
 let state = { user: null, pages: {} };
 let currentPage = 'home';
+let qrPollTimer = null;
 
-async function init() {
-  try { state.user = (await api.me()).user; } catch { state.user = { name: '同学', level: 'L2', track: 'exam' }; }
+function showSettings() {
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:100;display:flex;align-items:center;justify-content:center;';
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+  overlay.innerHTML = `
+    <div class="card card-pad" style="width:420px;max-width:90vw;">
+      <div style="display:flex;justify-content:space-between;margin-bottom:12px;">
+        <h3 style="font-size:16px;">⚙️ 设置</h3>
+        <button class="btn" id="settings-close" style="padding:4px 10px;">✕</button>
+      </div>
+      
+      <div style="margin-bottom:12px;padding:10px;background:#f8fafc;border-radius:8px;">
+        <div style="font-size:13px;font-weight:600;margin-bottom:6px;">👤 账号</div>
+        <div id="auth-area">
+          ${getAuthToken() ? '<div style="font-size:12px;color:#16a34a;">✅ 已登录 <button class="btn" id="logout-btn" style="font-size:10px;padding:2px 8px;">退出</button></div>' : `
+            <div style="display:flex;gap:6px;margin-bottom:4px;">
+              <input id="login-name" class="input" placeholder="用户名" style="flex:1;">
+              <input id="login-pass" class="input" type="password" placeholder="密码" style="flex:1;">
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-primary" id="login-btn" style="flex:1;">登录</button>
+              <button class="btn" id="register-btn" style="flex:1;">注册</button>
+            </div>
+            <div id="auth-msg" style="font-size:11px;color:#64748b;margin-top:4px;"></div>
+          `}
+        </div>
+      </div>
+      
+      <div style="margin-bottom:14px;">
+        <div style="font-size:13px;font-weight:600;margin-bottom:6px;">🔑 B站登录（可选 · 提升画质和API配额）</div>
+        <div id="qr-area" style="text-align:center;padding:12px;background:#f8fafc;border-radius:8px;min-height:140px;display:flex;flex-direction:column;align-items:center;justify-content:center;">
+          <button class="btn btn-primary" id="qr-start">📱 扫码登录 B站</button>
+          <div style="font-size:11px;color:#64748b;margin-top:6px;">使用 B站 App 扫码</div>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <input id="sd-input" class="input" placeholder="或手动粘贴 SESSDATA..." value="${getSessdata()}" style="flex:1;">
+          <button class="btn btn-primary" id="sd-save">保存</button>
+        </div>
+        ${getSessdata() ? '<div style="font-size:11px;color:#16a34a;margin-top:4px;">✅ 已配置 SESSDATA</div>' : ''}
+      </div>
 
-  document.querySelectorAll('[data-page]').forEach(n =>
-    n.addEventListener('click', () => go(n.dataset.page)));
-
-  // 等级/赛道切换
-  el('lv').addEventListener('change', e => { api.updateMe({ level: e.target.value }); state.user.level = e.target.value; });
-  el('tk').addEventListener('change', e => {
-    state.user.track = e.target.value;
-    api.updateMe({ track: e.target.value, score_target: Number(el('sc').value) || 0 });
-    el('page-sub').textContent = trackLabel();
-    el('sc').style.display = e.target.value === 'exam' ? 'inline-block' : 'none';
-  });
-  el('sc').addEventListener('change', e => {
-    state.user.score_target = Number(e.target.value);
-    api.updateMe({ track: state.user.track, score_target: state.user.score_target });
-    el('page-sub').textContent = trackLabel();
-  });
-  el('me-name').textContent = state.user.name;
-  el('lv').value = state.user.level;
-  el('tk').value = state.user.track;
-  if (state.user.track === 'exam') el('sc').style.display = 'inline-block';
-  el('sc').value = state.user.score_target || 0;
-  el('page-sub').textContent = trackLabel();
-
-  // 设置/登录弹窗
-  const existingSess = getSessdata();
-  el('me-name').style.cursor = 'pointer';
-  el('me-name').addEventListener('click', showSettings);
+      <div style="border-top:1px solid #e2e8f0;padding-top:10px;">
+        <div style="font-size:13px;font-weight:600;margin-bottom:6px;">🧠 AI 模型配置（可选）</div>
+        <div style="font-size:11px;color:#64748b;margin-bottom:8px;">留空则使用服务器默认的 DeepSeek</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+          <div><label style="font-size:11px;color:#64748b;">VLM Key</label><input id="cfg-vlm-key" class="input" placeholder="sk-..." style="font-size:12px;"></div>
+          <div><label style="font-size:11px;color:#64748b;">VLM Base URL</label><input id="cfg-vlm-base" class="input" placeholder="https://api.openai.com/v1" style="font-size:12px;"></div>
+          <div><label style="font-size:11px;color:#64748b;">VLM Model</label><input id="cfg-vlm-model" class="input" placeholder="gpt-4o" style="font-size:12px;"></div>
+          <div><label style="font-size:11px;color:#64748b;">Text Key</label><input id="cfg-text-key" class="input" placeholder="sk-..." style="font-size:12px;"></div>
+          <div><label style="font-size:11px;color:#64748b;">Text Base URL</label><input id="cfg-text-base" class="input" placeholder="https://api.openai.com/v1" style="font-size:12px;"></div>
+          <div><label style="font-size:11px;color:#64748b;">Text Model</label><input id="cfg-text-model" class="input" placeholder="gpt-4o" style="font-size:12px;"></div>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:8px;align-items:center;">
+          <button class="btn btn-primary" id="cfg-save">保存配置</button>
+          <span id="cfg-status" style="font-size:11px;color:#64748b;"></span>
+        </div>
+      </div>
+      <div style="border-top:1px solid #e2e8f0;padding-top:10px;margin-top:10px;">
+        <div style="font-size:12px;color:#64748b;">💡 不登录也能正常使用。登录B站后可获得高清画质和更好字幕体验。</div>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  el('settings-close').addEventListener('click', () => overlay.remove());
   
-  function showSettings() {
-    const overlay = document.createElement('div');
-    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:100;display:flex;align-items:center;justify-content:center;';
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
-    overlay.innerHTML = `
-      <div class="card card-pad" style="width:420px;max-width:90vw;">
-        <div style="display:flex;justify-content:space-between;margin-bottom:12px;">
-          <h3 style="font-size:16px;">⚙️ 设置</h3>
-          <button class="btn" id="settings-close" style="padding:4px 10px;">✕</button>
-        </div>
-        
-        <div style="margin-bottom:12px;padding:10px;background:#f8fafc;border-radius:8px;">
-          <div style="font-size:13px;font-weight:600;margin-bottom:6px;">👤 账号</div>
-          <div id="auth-area">
-            ${getAuthToken() ? '<div style="font-size:12px;color:#16a34a;">✅ 已登录 <button class="btn" id="logout-btn" style="font-size:10px;padding:2px 8px;">退出</button></div>' : `
-              <div style="display:flex;gap:6px;margin-bottom:4px;">
-                <input id="login-name" class="input" placeholder="用户名" style="flex:1;">
-                <input id="login-pass" class="input" type="password" placeholder="密码" style="flex:1;">
-              </div>
-              <div style="display:flex;gap:6px;">
-                <button class="btn btn-primary" id="login-btn" style="flex:1;">登录</button>
-                <button class="btn" id="register-btn" style="flex:1;">注册</button>
-              </div>
-              <div id="auth-msg" style="font-size:11px;color:#64748b;margin-top:4px;"></div>
-            `}
-          </div>
-        </div>
-        
-        <div style="margin-bottom:14px;">
-          <div style="font-size:13px;font-weight:600;margin-bottom:6px;">🔑 B站登录（可选 · 提升API配额）</div>
-          <div id="qr-area" style="text-align:center;padding:12px;background:#f8fafc;border-radius:8px;min-height:140px;display:flex;flex-direction:column;align-items:center;justify-content:center;">
-            <button class="btn btn-primary" id="qr-start">📱 扫码登录 B站</button>
-            <div style="font-size:11px;color:#64748b;margin-top:6px;">使用 B站 App 扫码</div>
-          </div>
-          <div style="display:flex;gap:6px;margin-top:8px;">
-            <input id="sd-input" class="input" placeholder="或手动粘贴 SESSDATA..." value="${getSessdata()}" style="flex:1;">
-            <button class="btn btn-primary" id="sd-save">保存</button>
-          </div>
-          ${getSessdata() ? '<div style="font-size:11px;color:#16a34a;margin-top:4px;">✅ 已配置 SESSDATA</div>' : ''}
-        </div>
-
-        <div style="border-top:1px solid #e2e8f0;padding-top:10px;">
-          <div style="font-size:12px;color:#64748b;">💡 不登录也能正常使用。登录后可获得更好的字幕体验和更低限流。</div>
-        </div>
-      </div>`;
-    document.body.appendChild(overlay);
-    el('settings-close').addEventListener('click', () => overlay.remove());
-      // 登录/注册
+  // 登录/注册
   const authArea = el('auth-area');
   el('login-btn')?.addEventListener('click', async () => {
     const name = el('login-name')?.value.trim();
@@ -130,88 +117,92 @@ async function init() {
   }
   setupLogout();
 
-  // 加载已保存的API配置
-  const savedCfg = getApiConfig();
-  if (savedCfg.vlmKey) el('cfg-vlm-key').value = savedCfg.vlmKey;
-  if (savedCfg.vlmBase) el('cfg-vlm-base').value = savedCfg.vlmBase;
-  if (savedCfg.vlmModel) el('cfg-vlm-model').value = savedCfg.vlmModel;
-  if (savedCfg.textKey) el('cfg-text-key').value = savedCfg.textKey;
-  if (savedCfg.textBase) el('cfg-text-base').value = savedCfg.textBase;
-  if (savedCfg.textModel) el('cfg-text-model').value = savedCfg.textModel;
-  
-  el('cfg-save').addEventListener('click', () => {
-    const cfg = {
-      vlmKey: el('cfg-vlm-key').value.trim(),
-      vlmBase: el('cfg-vlm-base').value.trim(),
-      vlmModel: el('cfg-vlm-model').value.trim(),
-      textKey: el('cfg-text-key').value.trim(),
-      textBase: el('cfg-text-base').value.trim(),
-      textModel: el('cfg-text-model').value.trim(),
-    };
-    setApiConfig(cfg);
-    el('cfg-status').textContent = '✅ 已保存，刷新后生效';
-  });
-
   el('sd-save').addEventListener('click', () => {
-      const val = el('sd-input').value.trim();
-      setSessdata(val);
-      overlay.remove();
-      alert(val ? 'SESSDATA 已保存！刷新后生效。' : '已清除 SESSDATA');
-    });
-    
-    // QR扫码登录
-    let qrPollTimer = null;
-    el('qr-start').addEventListener('click', async () => {
-      const area = el('qr-area');
-      clearInterval(qrPollTimer);
-      area.innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 获取二维码...';
-      try {
-        const r = await api.qrLogin();
-        area.innerHTML = `
-          <div style="text-align:center;">
-            <img src="${r.qrImage}" style="width:240px;height:240px;border-radius:10px;margin-bottom:6px;border:6px solid #fff;box-shadow:0 2px 16px rgba(0,0,0,.08);" alt="扫码登录B站">
-            <div style="font-size:13px;font-weight:600;color:#1a2640;">请使用 B站 App 扫码</div>
-            <div style="font-size:11px;color:#64748b;margin-top:2px;">打开 B站 → 点右上角「扫一扫」</div>
-            <div style="font-size:10px;color:#ef4444;margin-top:6px;word-break:break-all;" id="qr-status">等待扫码中...</div>
-            <div style="margin-top:6px;display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
-              <button class="btn" id="qr-cancel" style="font-size:11px;">取消</button>
-              <button class="btn" id="qr-url-btn" style="font-size:11px;">🔗 手动打开</button>
-            </div>
-          </div>`;
-        
-        el('qr-cancel').addEventListener('click', () => { clearInterval(qrPollTimer); area.innerHTML = '<button class="btn btn-primary" id="qr-start">📱 扫码登录 B站</button><div style="font-size:11px;color:#64748b;margin-top:6px;">使用 B站 App 扫码</div>'; });
-        el('qr-url-btn').addEventListener('click', () => window.open(r.url, '_blank'));
-        
-        // 轮询 - 每2秒
-        qrPollTimer = setInterval(async () => {
-          try {
-            const p = await api.qrPoll(r.qrcodeKey);
-            const statusEl = el('qr-status');
-            if (p.status === 'ok' && p.sessdata) {
-              clearInterval(qrPollTimer);
-              setSessdata(p.sessdata);
-              el('sd-input').value = p.sessdata;
-              area.innerHTML = '<div style="color:#16a34a;font-size:14px;text-align:center;">✅ 登录成功！SESSDATA 已自动填入</div>';
-            } else if (p.status === 'expired') {
-              clearInterval(qrPollTimer);
-              area.innerHTML = '<div style="color:#ef4444;font-size:13px;margin-bottom:6px;text-align:center;">二维码已过期，请重试</div><div style="text-align:center;"><button class="btn btn-primary" id="qr-retry">重新获取</button></div>';
-            } else if (p.status === 'scanned') {
-              if (statusEl) statusEl.textContent = '✅ 已扫码！请在手机上确认...';
-            } else {
-              if (statusEl) statusEl.textContent = (p.message || '等待扫码...') + ' (轮询中)';
-            }
-          } catch(e) {
-            const statusEl = el('qr-status');
-            if (statusEl) statusEl.textContent = '轮询异常: ' + e.message;
+    const val = el('sd-input').value.trim();
+    setSessdata(val);
+    overlay.remove();
+    alert(val ? 'SESSDATA 已保存！刷新页面后生效。' : '已清除 SESSDATA');
+  });
+  
+  // QR扫码登录
+  el('qr-start').addEventListener('click', async () => {
+    const area = el('qr-area');
+    clearInterval(qrPollTimer);
+    area.innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 获取二维码...';
+    try {
+      const r = await api.qrLogin();
+      area.innerHTML = `
+        <div style="text-align:center;">
+          <img src="${r.qrImage}" style="width:240px;height:240px;border-radius:10px;margin-bottom:6px;border:6px solid #fff;box-shadow:0 2px 16px rgba(0,0,0,.08);" alt="扫码登录B站">
+          <div style="font-size:13px;font-weight:600;color:#1a2640;">请使用 B站 App 扫码</div>
+          <div style="font-size:11px;color:#64748b;margin-top:2px;">打开 B站 → 点右上角「扫一扫」</div>
+          <div style="font-size:10px;color:#ef4444;margin-top:6px;word-break:break-all;" id="qr-status">等待扫码中...</div>
+          <div style="margin-top:6px;display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
+            <button class="btn" id="qr-cancel" style="font-size:11px;">取消</button>
+            <button class="btn" id="qr-url-btn" style="font-size:11px;">🔗 手动打开</button>
+          </div>
+        </div>`;
+      
+      el('qr-cancel').addEventListener('click', () => { clearInterval(qrPollTimer); area.innerHTML = '<button class="btn btn-primary" id="qr-start">📱 扫码登录 B站</button><div style="font-size:11px;color:#64748b;margin-top:6px;">使用 B站 App 扫码</div>'; });
+      el('qr-url-btn').addEventListener('click', () => window.open(r.url, '_blank'));
+      
+      qrPollTimer = setInterval(async () => {
+        try {
+          const p = await api.qrPoll(r.qrcodeKey);
+          const statusEl = el('qr-status');
+          if (p.status === 'ok' && p.sessdata) {
+            clearInterval(qrPollTimer);
+            setSessdata(p.sessdata);
+            el('sd-input').value = p.sessdata;
+            area.innerHTML = '<div style="color:#16a34a;font-size:14px;text-align:center;">✅ 登录成功！SESSDATA 已自动填入</div>';
+          } else if (p.status === 'expired') {
+            clearInterval(qrPollTimer);
+            area.innerHTML = '<div style="color:#ef4444;font-size:13px;margin-bottom:6px;text-align:center;">二维码已过期，请重试</div><div style="text-align:center;"><button class="btn btn-primary" id="qr-retry">重新获取</button></div>';
+          } else if (p.status === 'scanned') {
+            if (statusEl) statusEl.textContent = '✅ 已扫码！请在手机上确认...';
+          } else {
+            if (statusEl) statusEl.textContent = (p.message || '等待扫码...') + ' (轮询中)';
           }
-        }, 2000);
-      } catch(e) {
-        area.innerHTML = '<div style="color:#ef4444;font-size:13px;text-align:center;">获取二维码失败: ' + e.message + '</div><div style="text-align:center;margin-top:6px;"><button class="btn btn-primary" id="qr-retry">重试</button></div>';
-      }
-    });
-  }
+        } catch(e) {
+          const statusEl = el('qr-status');
+          if (statusEl) statusEl.textContent = '轮询异常: ' + e.message;
+        }
+      }, 2000);
+    } catch(e) {
+      area.innerHTML = '<div style="color:#ef4444;font-size:13px;text-align:center;">获取二维码失败: ' + e.message + '</div><div style="text-align:center;margin-top:6px;"><button class="btn btn-primary" id="qr-retry">重试</button></div>';
+    }
+  });
+}
 
-  go('home');
+async function init() {
+  try { state.user = (await api.me()).user; } catch { state.user = { name: '同学', level: 'L2', track: 'exam' }; }
+
+  document.querySelectorAll('[data-page]').forEach(n =>
+    n.addEventListener('click', () => go(n.dataset.page)));
+
+  el('lv').addEventListener('change', e => { api.updateMe({ level: e.target.value }); state.user.level = e.target.value; });
+  el('tk').addEventListener('change', e => {
+    state.user.track = e.target.value;
+    api.updateMe({ track: e.target.value, score_target: Number(el('sc').value) || 0 });
+    el('page-sub').textContent = trackLabel();
+    el('sc').style.display = e.target.value === 'exam' ? 'inline-block' : 'none';
+  });
+  el('sc').addEventListener('change', e => {
+    state.user.score_target = Number(e.target.value);
+    api.updateMe({ track: state.user.track, score_target: state.user.score_target });
+    el('page-sub').textContent = trackLabel();
+  });
+  el('me-name').textContent = state.user.name;
+  el('me-name').style.cursor = 'pointer';
+  el('me-name').addEventListener('click', showSettings);
+  el('topbar-login').addEventListener('click', showSettings);
+  el('lv').value = state.user.level;
+  el('tk').value = state.user.track;
+  if (state.user.track === 'exam') el('sc').style.display = 'inline-block';
+  el('sc').value = state.user.score_target || 0;
+  el('page-sub').textContent = trackLabel();
+
+  try { await go('home'); } catch(e) { el('content').innerHTML = `<div class="card card-pad" style="border-color:#fca5a5;">❌ 首页加载失败: ${e.message}</div>`; }
 }
 
 function trackLabel() {
@@ -613,29 +604,25 @@ async function renderPlayer(c) {
 
   c.innerHTML = `
     <div style="display:grid;grid-template-columns:1fr 420px;gap:14px;height:calc(100vh - 100px);">
-      <!-- 左：播放器 -->
       <div style="display:flex;flex-direction:column;">
-        <div style="position:relative;padding-top:56.25%;background:#000;border-radius:10px;overflow:hidden;">
-          <iframe id="player-frame"
-            src="https://player.bilibili.com/player.html?bvid=${bvid}&high_quality=1&autoplay=0&danmaku=1"
-            style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;"
-            allowfullscreen></iframe>
+        <div style="position:relative;background:#000;border-radius:10px;overflow:hidden;">
+          <video id="player-video" controls
+            style="width:100%;display:block;max-height:65vh;background:#000;"
+            poster="" playsinline></video>
+          <div id="player-overlay" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(0,0,0,.7);color:#fff;font-size:14px;gap:8px;z-index:2;">
+            <div class="loading-dots"><span></span><span></span><span></span></div>
+            <div>加载视频中...</div>
+          </div>
         </div>
+        <div id="player-msg" style="font-size:11px;color:#94a3b8;margin-top:4px;"></div>
         <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
           <button class="btn btn-primary" id="player-load-sub">📝 加载字幕/AI 笔记</button>
           <button class="btn" id="player-qa">💬 答疑当前时间点</button>
           <button class="btn" id="player-practice">✏️ 出 3 道巩固题</button>
           <input id="player-sec" class="input" style="width:80px;" placeholder="秒数">
-          <select id="player-quality" class="input" style="width:auto;font-size:12px;">
-            <option value="80">1080P</option>
-            <option value="64" selected>720P</option>
-            <option value="32">480P</option>
-            <option value="16">360P</option>
-          </select>
+          <select id="player-quality" class="input" style="width:auto;font-size:12px;"><option value="">画质...</option></select>
         </div>
       </div>
-
-      <!-- 右：AI 侧边栏 -->
       <div class="card" style="display:flex;flex-direction:column;overflow:hidden;">
         <div style="display:flex;gap:2px;border-bottom:1px solid #e2e8f0;">
           <button class="tab-btn active" data-tab="note" style="flex:1;padding:8px;font-size:12px;border:none;background:none;cursor:pointer;font-weight:600;border-bottom:2px solid #2563eb;">笔记</button>
@@ -643,7 +630,7 @@ async function renderPlayer(c) {
           <button class="tab-btn" data-tab="practice" style="flex:1;padding:8px;font-size:12px;border:none;background:none;cursor:pointer;">练习</button>
         </div>
         <div id="tab-note" class="tab-content" style="flex:1;overflow:auto;padding:12px;font-size:13px;">
-          <div style="color:#94a3b8;">点击"加载字幕/AI 笔记"开始</div>
+          <div style="color:#94a3b8;">正在加载字幕...</div>
         </div>
         <div id="tab-qa" class="tab-content" style="flex:1;overflow:auto;padding:12px;font-size:13px;display:none;">
           <textarea id="qa-input" class="input" placeholder="输入你的问题（如：为什么这步要构造辅助函数？）" style="height:80px;margin-bottom:6px;"></textarea>
@@ -654,14 +641,12 @@ async function renderPlayer(c) {
           <div style="color:#94a3b8;">点"出题"后自动生成</div>
         </div>
       </div>
-    </div>
-  `;
+    </div>`;
 
   let subtitle = [];
   let subtitleFullText = '';
   let qaSec = 0;
 
-  // Tab switching
   document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.tab-btn').forEach(b => { b.classList.remove('active'); b.style.borderBottomColor = 'transparent'; b.style.fontWeight = 'normal'; });
@@ -671,18 +656,98 @@ async function renderPlayer(c) {
     });
   });
 
-  // 加载字幕 + AI 笔记
+  const video = el('player-video');
+  const overlay = el('player-overlay');
+
+  async function loadVideo(qn) {
+    overlay.style.display = 'flex';
+    overlay.innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div><div>加载视频中...</div>';
+    try {
+      const r = await api.biliPlayUrl(bvid, qn || 80);
+      if (r.ok && r.videoUrls?.length) {
+        video.src = r.videoUrls[0].url;
+        video.style.display = 'block';
+        overlay.style.display = 'none';
+        const sel = el('player-quality');
+        const qLabels = { 120: '4K', 80: '1080P', 64: '720P', 32: '480P', 16: '360P', 6: '240P' };
+        sel.innerHTML = r.acceptQuality.map((q, i) =>
+          `<option value="${q}" ${q === r.quality ? 'selected' : ''}>${r.acceptDescription[i] || qLabels[q] || q + 'P'}</option>`
+        ).join('');
+        el('player-msg').textContent = '';
+        api.videoInfo(bvid).then(info => { if (info.ok && info.info?.pic) video.poster = info.info.pic; }).catch(() => {});
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  const loaded = await loadVideo(80);
+  if (!loaded) {
+    overlay.innerHTML = `
+      <div style="text-align:center;padding:30px;">
+        <div style="font-size:48px;margin-bottom:12px;">🎬</div>
+        <div style="font-weight:600;font-size:16px;">登录 B站 后享受高清画质</div>
+        <div style="font-size:12px;color:#aaa;margin:8px 0;">当前画质受限 · 可点击下方按钮配置</div>
+        <button class="btn btn-primary" id="player-bili-login" style="font-size:13px;padding:8px 20px;">🔑 登录 B站</button>
+        <div style="font-size:11px;color:#666;margin-top:8px;">或以受限画质继续播放</div>
+        <button class="btn" id="player-play-low" style="font-size:12px;margin-top:4px;">继续播放（低画质）</button>
+      </div>`;
+    el('player-bili-login').addEventListener('click', showSettings);
+    el('player-play-low').addEventListener('click', async () => {
+      const ok = await loadVideo(16);
+      if (!ok) {
+        overlay.style.display = 'none';
+        video.style.display = 'none';
+        const container = video.parentElement;
+        container.style.position = 'relative';
+        container.style.paddingTop = '56.25%';
+        container.innerHTML = '<iframe src="https://player.bilibili.com/player.html?bvid=' + bvid + '&high_quality=1&autoplay=0&danmaku=1" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;" allowfullscreen></iframe>';
+        el('player-msg').textContent = '使用嵌入播放器（画质受限）';
+      }
+    });
+  }
+
+  el('player-quality').addEventListener('change', async (e) => {
+    const qn = e.target.value;
+    if (!qn) return;
+    const ok = await loadVideo(Number(qn));
+    if (ok) { overlay.style.display = 'none'; el('player-msg').textContent = ''; }
+  });
+
+  async function loadSubtitleAndNotes() {
+    try {
+      const sub = await api.videoSubtitle(bvid);
+      if (sub.ok) {
+        subtitle = sub.subtitle;
+        subtitleFullText = sub.subtitle.map(s => '[' + s.from.toFixed(1) + 's] ' + s.text).join('\n');
+        el('tab-note').innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 生成笔记中...';
+        let noteBuf = '';
+        await api.videoNoteSSE({ subtitleText: subtitleFullText }, (delta) => {
+          noteBuf += delta;
+          const d = el('tab-note');
+          d.innerHTML = '<div class="markdown" style="font-size:13px;"></div>';
+          d.firstChild._mdBuf = noteBuf;
+          renderMarkdown(d.firstChild, noteBuf);
+        });
+        el('player-load-sub').textContent = '✅ 笔记已生成';
+      } else {
+        el('tab-note').innerHTML = '<div>字幕不可用: ' + sub.reason + '<br>请确保视频在B站有AI字幕/CC字幕。</div>';
+      }
+    } catch(e) {
+      el('tab-note').innerHTML = '<div style="color:#ef4444;">' + e.message + '</div>';
+    }
+  }
+  loadSubtitleAndNotes();
+
   el('player-load-sub').addEventListener('click', async () => {
     const btn = el('player-load-sub');
     btn.textContent = '加载中...'; btn.disabled = true;
     try {
       const sub = await api.videoSubtitle(bvid);
-      if (!sub.ok) { el('tab-note').innerHTML = `<div>字幕不可用: ${sub.reason}<br>请确保视频在B站有AI字幕/CC字幕。</div>`; btn.textContent = '重试'; btn.disabled = false; return; }
+      if (!sub.ok) { el('tab-note').innerHTML = '<div>字幕不可用: ' + sub.reason + '<br>请确保视频在B站有AI字幕/CC字幕。</div>'; btn.textContent = '重试'; btn.disabled = false; return; }
       subtitle = sub.subtitle;
-      subtitleFullText = sub.subtitle.map(s => `[${s.from.toFixed(1)}s] ${s.text}`).join('\n');
+      subtitleFullText = sub.subtitle.map(s => '[' + s.from.toFixed(1) + 's] ' + s.text).join('\n');
       btn.textContent = '内容已加载，正在生成AI笔记...';
-
-      // SSE 生成笔记
       el('tab-note').innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 生成笔记中...';
       let noteBuf = '';
       await api.videoNoteSSE({ subtitleText: subtitleFullText }, (delta) => {
@@ -693,16 +758,15 @@ async function renderPlayer(c) {
         renderMarkdown(d.firstChild, noteBuf);
       });
       btn.textContent = '✅ 笔记已生成';
-    } catch(e) { el('tab-note').innerHTML = `<div style="color:#ef4444;">${e.message}</div>`; btn.textContent = '重试'; }
+    } catch(e) { el('tab-note').innerHTML = '<div style="color:#ef4444;">' + e.message + '</div>'; btn.textContent = '重试'; }
     btn.disabled = false;
   });
 
-  // 答疑
   el('player-qa').addEventListener('click', () => {
     const sec = parseFloat(el('player-sec').value) || 0;
     qaSec = sec;
     const slice = subtitle.filter(s => s.from <= sec + 15 && s.to >= sec - 15);
-    state._qaSlice = slice.map(s => `[${s.from.toFixed(1)}-${s.to.toFixed(1)}s] ${s.text}`).join('\n');
+    state._qaSlice = slice.map(s => '[' + s.from.toFixed(1) + '-' + s.to.toFixed(1) + 's] ' + s.text).join('\n');
     document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
     document.querySelector('[data-tab="qa"]').click();
     el('tab-qa').querySelector('textarea').focus();
@@ -713,7 +777,7 @@ async function renderPlayer(c) {
     if (!q) return;
     el('qa-input').value = '';
     const msgs = el('qa-msgs');
-    msgs.innerHTML += `<div class="chat-bubble user" style="font-size:13px;">${q}</div>`;
+    msgs.innerHTML += '<div class="chat-bubble user" style="font-size:13px;">' + q + '</div>';
     const ans = document.createElement('div');
     ans.className = 'chat-bubble ai markdown';
     ans.style.fontSize = '13px';
@@ -733,7 +797,6 @@ async function renderPlayer(c) {
     });
   });
 
-  // 出题
   el('player-practice').addEventListener('click', async () => {
     if (!subtitleFullText) { alert('请先加载字幕'); return; }
     el('tab-practice').innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 生成中...';
@@ -749,39 +812,8 @@ async function renderPlayer(c) {
         d.firstChild._mdBuf = buf;
         renderMarkdown(d.firstChild, buf);
       });
-    } catch(e) { el('tab-practice').innerHTML = `<div style="color:#ef4444;">${e.message}</div>`; }
+    } catch(e) { el('tab-practice').innerHTML = '<div style="color:#ef4444;">' + e.message + '</div>'; }
   });
-
-  // 画质选择——B站播放器从cookie读登录态，登录后自动解锁高画质
-  // 可用画质可通过 /api/bilibili/playurl 查询
-  el('player-quality').addEventListener('change', (e) => {
-    const frame = el('player-frame');
-    if (frame) {
-      const qn = e.target.value;
-      // 用 API 查询真实画质（如果有 SESSDATA 则返回高清）
-      api.biliPlayUrl(state.pendingBvid, qn).then(r => {
-        if (r.ok && r.videoUrls?.length && r.quality >= Number(qn)) {
-          // 有真实播放地址，刷新播放器
-          frame.src = frame.src.replace(/high_quality=1/, 'high_quality=1');
-        }
-      }).catch(() => {});
-      // 刷新嵌入播放器
-      frame.src = `https://player.bilibili.com/player.html?bvid=${state.pendingBvid}&high_quality=1&autoplay=0&danmaku=1&t=${Date.now()}`;
-    }
-  });
-
-  // 进入时自动查询可用画质
-  api.biliPlayUrl(bvid).then(r => {
-    if (r.ok && r.acceptDescription?.length) {
-      const sel = el('player-quality');
-      if (sel) {
-        const qLabels = { 80: '1080P', 64: '720P', 32: '480P', 16: '360P', 6: '240P', 120: '4K' };
-        sel.innerHTML = r.acceptQuality.map((q, i) =>
-          `<option value="${q}" ${q === r.quality ? 'selected' : ''}>${r.acceptDescription[i] || qLabels[q] || q + 'P'}</option>`
-        ).join('');
-      }
-    }
-  }).catch(() => {});
 }
 
 // ═══════════════════════════════════════════════════
