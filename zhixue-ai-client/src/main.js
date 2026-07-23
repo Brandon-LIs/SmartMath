@@ -23,6 +23,7 @@ const el = id => document.getElementById(id);
 let state = { user: null, pages: {} };
 let currentPage = 'home';
 let qrPollTimer = null;
+let pageCleanup = null;
 
 function showSettings() {
   const overlay = document.createElement('div');
@@ -115,8 +116,43 @@ function showSettings() {
   function setupLogout() {
     el('logout-btn')?.addEventListener('click', () => { setAuthToken(''); el('auth-area').innerHTML = '<div style="font-size:12px;">已退出</div>'; });
   }
+  function updateTopbarAuth() {
+    const token = getAuthToken();
+    const btn = el('topbar-login');
+    if (token) { btn.textContent = '👤 已登录'; btn.classList.remove('btn-primary'); btn.classList.add('btn'); }
+    else { btn.textContent = '🔑 登录'; btn.classList.remove('btn'); btn.classList.add('btn-primary'); }
+  }
   setupLogout();
-
+  updateTopbarAuth();
+  
+  // 登录/注册成功后更新顶部栏
+  function onAuthSuccess() {
+    updateTopbarAuth();
+    overlay.remove();
+  }
+  // 修改登录/注册成功回调
+  el('login-btn')?.addEventListener('click', async () => {
+    const name = el('login-name')?.value.trim();
+    const pass = el('login-pass')?.value.trim();
+    if (!name || !pass) { el('auth-msg').textContent = '请填写用户名和密码'; return; }
+    el('auth-msg').textContent = '登录中...';
+    try {
+      const r = await api.login({ name, password: pass });
+      if (r.token) { setAuthToken(r.token); onAuthSuccess(); }
+      else el('auth-msg').textContent = r.error || '登录失败';
+    } catch(e) { el('auth-msg').textContent = '登录失败: ' + e.message; }
+  });
+  el('register-btn')?.addEventListener('click', async () => {
+    const name = el('login-name')?.value.trim();
+    const pass = el('login-pass')?.value.trim();
+    if (!name || !pass) { el('auth-msg').textContent = '请填写用户名和密码'; return; }
+    el('auth-msg').textContent = '注册中...';
+    try {
+      const r = await api.register({ name, password: pass });
+      if (r.token) { setAuthToken(r.token); onAuthSuccess(); }
+      else el('auth-msg').textContent = r.error || '注册失败';
+    } catch(e) { el('auth-msg').textContent = '注册失败: ' + e.message; }
+  });
   el('sd-save').addEventListener('click', () => {
     const val = el('sd-input').value.trim();
     setSessdata(val);
@@ -155,6 +191,7 @@ function showSettings() {
             setSessdata(p.sessdata);
             el('sd-input').value = p.sessdata;
             area.innerHTML = '<div style="color:#16a34a;font-size:14px;text-align:center;">✅ 登录成功！SESSDATA 已自动填入</div>';
+            onAuthSuccess();
           } else if (p.status === 'expired') {
             clearInterval(qrPollTimer);
             area.innerHTML = '<div style="color:#ef4444;font-size:13px;margin-bottom:6px;text-align:center;">二维码已过期，请重试</div><div style="text-align:center;"><button class="btn btn-primary" id="qr-retry">重新获取</button></div>';
@@ -196,6 +233,22 @@ async function init() {
   el('me-name').style.cursor = 'pointer';
   el('me-name').addEventListener('click', showSettings);
   el('topbar-login').addEventListener('click', showSettings);
+  
+  // 直接登录按钮 - 点击顶部栏用户名也可快速登录
+  const meInfo = el('me-name').parentElement;
+  meInfo.style.cursor = 'pointer';
+  meInfo.addEventListener('click', showSettings);
+  
+  // 顶部栏显示登录状态
+  updateTopbarAuth();
+  function updateTopbarAuth() {
+    const token = getAuthToken();
+    if (token) {
+      el('topbar-login').textContent = '👤 已登录';
+      el('topbar-login').classList.remove('btn-primary');
+      el('topbar-login').classList.add('btn');
+    }
+  }
   el('lv').value = state.user.level;
   el('tk').value = state.user.track;
   if (state.user.track === 'exam') el('sc').style.display = 'inline-block';
@@ -211,19 +264,23 @@ function trackLabel() {
 }
 
 async function go(page) {
+  // 清理当前页面
+  if (pageCleanup) { pageCleanup(); pageCleanup = null; }
+  
   currentPage = page;
   document.querySelectorAll('[data-page]').forEach(n => n.classList.toggle('active', n.dataset.page === page));
-  const titles = { home: '学习中心', library: '视频库', player: '视频学习', wrong: '错题本', papers: '组卷' };
+  const titles = { home: '学习中心', library: '视频库', player: '视频学习', wrong: '错题本', papers: '组卷', docs: '资料库' };
   el('page-title').textContent = titles[page] || '智学AI';
   const c = el('content');
   c.innerHTML = '<div style="text-align:center;padding:40px;color:#94a3b8;">加载中...</div>';
 
   try {
-    if (page === 'home') await renderHome(c);
-    else if (page === 'library') await renderLibrary(c);
-    else if (page === 'player') await renderPlayer(c);
-    else if (page === 'wrong') await renderWrong(c);
-    else if (page === 'papers') await renderPapers(c);
+    if (page === 'home') { pageCleanup = await renderHome(c); }
+    else if (page === 'library') { pageCleanup = await renderLibrary(c); }
+    else if (page === 'player') { pageCleanup = await renderPlayer(c); }
+    else if (page === 'wrong') { pageCleanup = await renderWrong(c); }
+    else if (page === 'papers') { pageCleanup = await renderPapers(c); }
+    else if (page === 'docs') { pageCleanup = await renderDocs(c); }
   } catch(e) { c.innerHTML = `<div class="card card-pad" style="border-color:#fca5a5;">❌ ${e.message}</div>`; }
   c.scrollTop = 0;
 }
@@ -232,20 +289,22 @@ async function go(page) {
 // 首页 — AI 推荐视频 + 快捷入口 + 学习统计
 // ═══════════════════════════════════════════════════
 async function renderHome(c) {
-  let recVids = [], mastery = [], wrongs = [], recText = '', featured = [];
+  let recVids = [], mastery = [], wrongs = [], recText = '', featured = [], videoCount = 0;
   // 并行加载，互不阻塞
-  const [r1, r2, r3, r4, r5] = await Promise.allSettled([
+  const [r1, r2, r3, r4, r5, r6] = await Promise.allSettled([
     api.recommendVideos(),
     api.featured(),
     api.mastery(),
     api.wrong(),
     api.recommend(),
+    api.videos(),
   ]);
   if (r1.status === 'fulfilled') recVids = r1.value.videos || [];
   if (r2.status === 'fulfilled') featured = r2.value.videos || [];
   if (r3.status === 'fulfilled') mastery = r3.value.mastery || [];
   if (r4.status === 'fulfilled') wrongs = r4.value.wrong || [];
   if (r5.status === 'fulfilled') recText = r5.value.text || '';
+  if (r6.status === 'fulfilled') videoCount = r6.value.videos?.length || 0;
 
   const weakCount = mastery.filter(m => m.mastery < 0.5).length;
   const masteryById = Object.fromEntries(mastery.map(m => [m.knowledge_id, m.mastery]));
@@ -259,7 +318,7 @@ async function renderHome(c) {
     <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:18px;">
       <div class="card card-pad"><span style="font-size:11px;color:#64748b;">薄弱知识点</span><div style="font-size:22px;font-weight:700;color:#ef4444;">${weakCount}</div></div>
       <div class="card card-pad"><span style="font-size:11px;color:#64748b;">错题数</span><div style="font-size:22px;font-weight:700;color:#f59e0b;">${wrongs.length}</div></div>
-      <div class="card card-pad"><span style="font-size:11px;color:#64748b;">种子视频</span><div style="font-size:22px;font-weight:700;color:#2563eb;">${(await api.videos()).videos?.length || 0}</div></div>
+      <div class="card card-pad"><span style="font-size:11px;color:#64748b;">种子视频</span><div style="font-size:22px;font-weight:700;color:#2563eb;">${videoCount}</div></div>
       <div class="card card-pad" style="cursor:pointer;" data-page="library"><span style="font-size:11px;color:#64748b;">B 站搜索 →</span><div style="font-size:16px;font-weight:600;">任意视频即学</div></div>
     </div>
 
@@ -817,6 +876,21 @@ async function renderPlayer(c) {
       });
     } catch(e) { el('tab-practice').innerHTML = '<div style="color:#ef4444;">' + e.message + '</div>'; }
   });
+
+  // 清理函数
+  return function cleanup() {
+    if (video.src) {
+      video.pause();
+      video.src = '';
+      video.load();
+    }
+    if (qrPollTimer) { clearInterval(qrPollTimer); qrPollTimer = null; }
+    video.removeAttribute('src');
+    video.removeAttribute('poster');
+    video.style.display = 'none';
+    overlay.style.display = 'flex';
+    overlay.innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div><div>加载视频中...</div>';
+  };
 }
 
 // ═══════════════════════════════════════════════════
@@ -967,6 +1041,102 @@ async function renderPapers(c) {
       </div>`
     ).join('');
   } catch {}
+}
+
+// ═══════════════════════════════════════════════════
+// 资料库 — 文件上传 + 在线预览（view.oopss.top）
+// ═══════════════════════════════════════════════════
+async function renderDocs(c) {
+  c.innerHTML = `
+    <div style="display:grid;grid-template-columns:300px 1fr;gap:14px;height:calc(100vh - 100px);">
+      <div class="card card-pad" style="overflow:auto;">
+        <h3>📁 我的资料</h3>
+        <div style="margin:10px 0;">
+          <input type="file" id="doc-file" accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt,.xlsx,.xls,.csv,.rtf,.odt,.ods,.odp" style="display:none;">
+          <button class="btn btn-primary" id="doc-upload-btn" style="width:100%;">📤 上传文件</button>
+          <div style="font-size:11px;color:#94a3b8;margin-top:4px;text-align:center;">支持 PDF/Word/PPT/Markdown 等</div>
+        </div>
+        <div id="doc-list" style="margin-top:8px;"></div>
+      </div>
+      <div class="card" style="overflow:hidden;display:flex;flex-direction:column;">
+        <div style="padding:10px 16px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;">
+          <h3 id="doc-preview-title">📄 文档预览</h3>
+          <button class="btn" id="doc-fullscreen" style="font-size:12px;">全屏打开</button>
+        </div>
+        <div id="doc-preview" style="flex:1;min-height:400px;">
+          <div style="color:#94a3b8;text-align:center;padding:60px;">选择左侧文件预览，或上传新文件</div>
+        </div>
+      </div>
+    </div>`;
+
+  let currentFile = '';
+
+  async function loadList() {
+    try {
+      const r = await api.docsList();
+      const list = el('doc-list');
+      if (!r.files?.length) {
+        list.innerHTML = '<div style="color:#94a3b8;font-size:12px;padding:10px;text-align:center;">暂无文件</div>';
+        return;
+      }
+      list.innerHTML = r.files.map(f => {
+        const sizeKB = (f.size / 1024).toFixed(0);
+        const icon = f.name.match(/\.(pdf)$/i) ? '📕' : f.name.match(/\.(doc|docx)$/i) ? '📘' : f.name.match(/\.(ppt|pptx)$/i) ? '📗' : f.name.match(/\.(md|txt)$/i) ? '📄' : '📎';
+        return `<div class="kp-card" data-name="${f.name}" style="margin:4px 0;padding:8px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;">
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${icon} ${f.name}</div>
+            <div style="font-size:10px;color:#64748b;">${sizeKB}KB</div>
+          </div>
+          <button class="btn doc-del" data-name="${f.name}" style="padding:2px 6px;font-size:11px;color:#ef4444;">删除</button>
+        </div>`;
+      }).join('');
+
+      list.querySelectorAll('.kp-card').forEach(card => {
+        card.addEventListener('click', (e) => {
+          if (e.target.classList.contains('doc-del')) return;
+          const name = card.dataset.name;
+          previewFile(name);
+        });
+      });
+      list.querySelectorAll('.doc-del').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          await api.docsDelete({ name: btn.dataset.name });
+          loadList();
+        });
+      });
+    } catch(e) { el('doc-list').innerHTML = '<div style="color:#ef4444;font-size:12px;">' + e.message + '</div>'; }
+  }
+
+  function previewFile(name) {
+    currentFile = name;
+    const fileUrl = encodeURIComponent(location.origin + '/api/files/' + encodeURIComponent(name));
+    const viewerUrl = 'https://view.oopss.top/view?src=' + fileUrl + '&saveable=true&printable=true';
+    el('doc-preview-title').textContent = '📄 ' + name;
+    el('doc-preview').innerHTML = '<iframe src="' + viewerUrl + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
+    el('doc-fullscreen').onclick = () => window.open(viewerUrl, '_blank');
+  }
+
+  el('doc-upload-btn').addEventListener('click', () => el('doc-file').click());
+  el('doc-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 20 * 1024 * 1024) { alert('文件过大（>20MB）'); return; }
+    const btn = el('doc-upload-btn');
+    btn.textContent = '上传中...'; btn.disabled = true;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        await api.docsUpload({ filename: file.name, base64: reader.result });
+        btn.textContent = '📤 上传文件'; btn.disabled = false;
+        el('doc-file').value = '';
+        await loadList();
+      } catch(e) { alert('上传失败: ' + e.message); btn.textContent = '📤 上传文件'; btn.disabled = false; }
+    };
+    reader.readAsDataURL(file);
+  });
+
+  await loadList();
 }
 
 // ═══════════════════════════════════════════════════

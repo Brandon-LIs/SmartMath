@@ -2,6 +2,8 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import crypto from 'crypto';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import { router as api } from './routes/index.js';
 import { db, stmts } from './services/db.js';
 
@@ -76,6 +78,12 @@ app.post('/api/auth/login', (req, res, next) => {
     res.json({ ok: true, token, user: { id: user.id, name: user.name, email: user.email, level: user.level, track: user.track } });
   } catch (e) { next(e); }
 });
+
+app.use('/api/files', (req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Cross-Origin-Resource-Policy', 'cross-origin');
+  next();
+}, express.static(join(dirname(fileURLToPath(import.meta.url)), 'data/uploads')));
 
 app.use('/api', api);
 

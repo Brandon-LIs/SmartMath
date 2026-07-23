@@ -1,6 +1,6 @@
 import { Router } from 'express';
-import { writeFileSync, readFileSync } from 'fs';
-import { dirname, join } from 'path';
+import { writeFileSync, readFileSync, unlinkSync, existsSync, mkdirSync, readdirSync, statSync } from 'fs';
+import { dirname, join, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { flattenPoints, findPoint } from '../services/knowledge_graph.js';
 import { listVideos, getVideo, searchLocal, getAllUPs, getChapters, getTotalCount, clearVideoCache } from '../services/bilibili_videos.js';
@@ -205,16 +205,19 @@ router.post('/videos/import-up', async (req, res, next) => {
   try {
     const { mid, upName } = req.body || {};
     if (!mid && !upName) return res.status(400).json({ ok: false, error: '需要 mid 或 upName' });
-    // 空间 API 被风控，改用搜索 API
+    // 空间 API 被风控，改用搜索 API（多关键词 + 多页 + 延迟避免限流）
     let allVids = [];
-    let searchKey = upName || `mid:${mid}`;
-    for (let p = 1; p <= 5; p++) {
-      try {
-        const results = await searchBilibili(searchKey, p, 'click');
-        const filtered = upName ? results.filter(v => v.author === upName) : results;
-        if (!filtered.length) break;
-        allVids.push(...filtered);
-      } catch { break; }
+    const keywords = upName ? [upName, upName + ' 数学', upName + ' 高考'] : [`mid:${mid}`];
+    for (const kw of keywords) {
+      for (let p = 1; p <= 10; p++) {
+        try {
+          const results = await searchBilibili(kw, p, 'pubdate');
+          const filtered = upName ? results.filter(v => v.author === upName) : results;
+          if (results.length === 0) break; // 搜索结果为空，下一页也不会有
+          allVids.push(...filtered);
+          await new Promise(r => setTimeout(r, 400)); // 避免限流
+        } catch { await new Promise(r => setTimeout(r, 800)); } // 出错加倍等待
+      }
     }
     // 去重
     const seen = new Set();
@@ -438,4 +441,42 @@ router.post('/watch-later/remove', (req, res, next) => {
 
 router.get('/watch-later/list', (req, res) => {
   res.json({ ok: true, items: stmts.listWatchLater.all(req.user?.id || 1) });
+});
+
+// ──── 资料库：文件上传/列表/删除 ────
+const UPLOADS_DIR = join(dirname(fileURLToPath(import.meta.url)), '../data/uploads');
+mkdirSync(UPLOADS_DIR, { recursive: true });
+
+router.get('/docs/list', (req, res) => {
+  try {
+    const files = readdirSync(UPLOADS_DIR).map(name => {
+      const stat = statSync(join(UPLOADS_DIR, name));
+      return { name, size: stat.size, uploadedAt: stat.mtimeMs };
+    }).sort((a, b) => b.uploadedAt - a.uploadedAt);
+    res.json({ ok: true, files });
+  } catch (e) { next(e); }
+});
+
+router.post('/docs/upload', async (req, res, next) => {
+  try {
+    const { filename, base64 } = req.body || {};
+    if (!filename || !base64) return res.status(400).json({ ok: false, error: 'missing filename or base64' });
+    // 安全文件名
+    const safeName = basename(filename).replace(/[^\w.\-\u4e00-\u9fa5]/g, '_');
+    const filePath = join(UPLOADS_DIR, safeName);
+    const buf = Buffer.from(base64.split(',').pop(), 'base64');
+    writeFileSync(filePath, buf);
+    res.json({ ok: true, name: safeName, size: buf.length });
+  } catch (e) { next(e); }
+});
+
+router.post('/docs/delete', (req, res, next) => {
+  try {
+    const { name } = req.body || {};
+    if (!name) return res.status(400).json({ ok: false, error: 'missing name' });
+    const safeName = basename(name);
+    const filePath = join(UPLOADS_DIR, safeName);
+    if (existsSync(filePath)) unlinkSync(filePath);
+    res.json({ ok: true });
+  } catch (e) { next(e); }
 });

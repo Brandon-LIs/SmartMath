@@ -13,6 +13,8 @@
  *   - 配 VLM + (BASIC 或 PRO): 多模态走 VLM, 文本模型都走 BASIC/PRO
  *   - 三组全配: 各走各的
  *   - API_BASE 和 API_KEY 相同时仅 model name 不同 -> 同一服务不同模型
+ * 
+ * Token 限制：每日输入 token 限制 100k (deepseek-v4-flash)
  */
 import dotenv from 'dotenv';
 dotenv.config();
@@ -31,7 +33,37 @@ export function clearUserApiConfig() {
   _userTextConfig = null;
 }
 
+// Token 限制存储（内存 + 持久化到文件）
+const TOKEN_LIMIT_FILE = '/tmp/zhixue_token_usage.json';
+const DAILY_TOKEN_LIMIT = 100000; // 100k tokens/day
+
+function loadTokenUsage() {
+  try {
+    const data = JSON.parse(readFileSync(TOKEN_LIMIT_FILE, 'utf-8'));
+    const today = new Date().toISOString().split('T')[0];
+    if (data.date === today) return data.usage || 0;
+  } catch {}
+  return 0;
+}
+
+function saveTokenUsage(usage) {
+  const today = new Date().toISOString().split('T')[0];
+  writeFileSync(TOKEN_LIMIT_FILE, JSON.stringify({ date: today, usage }), 'utf-8');
+}
+
+let tokenUsage = loadTokenUsage();
+
+function checkTokenLimit(estimatedTokens) {
+  if (tokenUsage + estimatedTokens > DAILY_TOKEN_LIMIT) {
+    throw new Error(`每日 token 额度已用尽 (${tokenUsage}/${DAILY_TOKEN_LIMIT})，请明天再试`);
+  }
+  tokenUsage += estimatedTokens;
+  saveTokenUsage(tokenUsage);
+}
+
 // 从环境变量读取三组配置（兼容旧格式 DEEPSEEK_API_KEY）
+import { readFileSync, writeFileSync } from 'fs';
+
 function readConfig(prefix) {
   let key = process.env[`${prefix}_API_KEY`] || '';
   let base = process.env[`${prefix}_API_BASE`] || '';
@@ -59,35 +91,19 @@ const vlm = readConfig('VLM');
 const basic = readConfig('LLM_BASIC');
 const pro = readConfig('LLM_PRO');
 
-// 智能推断配置
+// 智能推断配置：文本模型强制使用 flash
 let multimodal, basicText, advancedText;
 
 if (vlm.key) {
   multimodal = vlm;
-  // 如果只配了多模态
-  if (!basic.key && !pro.key) {
-    basicText = vlm;
-    advancedText = vlm;
-  }
-  // 配了多模态 + basic 或 pro 中的某一个
-  else if (basic.key && !pro.key) {
-    basicText = basic;
-    advancedText = basic;
-  } else if (pro.key && !basic.key) {
-    basicText = pro;
-    advancedText = pro;
-  }
-  // 三个都配了
-  else {
-    basicText = basic;
-    advancedText = pro;
-  }
+  // 文本模型统一使用 flash（节省成本）
+  basicText = { ...basic, model: basic.model || 'deepseek-v4-flash' };
+  advancedText = { ...pro, model: pro.model || 'deepseek-v4-flash' };
 } else {
-  // 没配多模态，用任意可用配置
   const fallback = basic.key ? basic : (pro.key ? pro : null);
   multimodal = fallback;
-  basicText = fallback;
-  advancedText = fallback;
+  basicText = fallback ? { ...fallback, model: fallback.model || 'deepseek-v4-flash' } : null;
+  advancedText = fallback ? { ...fallback, model: fallback.model || 'deepseek-v4-flash' } : null;
 }
 
 export function getMultimodalConfig() { return _userVlmConfig || multimodal; }
@@ -98,8 +114,8 @@ export function getProTextConfig() { return _userTextConfig || advancedText; }
  * 调用 AI Chat Completions
  * @param {'multimodal'|'basic'|'pro'|'flash'} tier
  *   - 'multimodal': 多模态模型
- *   - 'basic' 或 'flash': 基础文本模型
- *   - 'pro': 加强文本模型
+ *   - 'basic' 或 'flash': 基础文本模型 (deepseek-v4-flash)
+ *   - 'pro': 加强文本模型 (deepseek-v4-flash，节省成本)
  */
 export async function chat(tier, messages, opts = {}) {
   // 兼容旧名称: 'flash' → 'basic'
@@ -111,6 +127,10 @@ export async function chat(tier, messages, opts = {}) {
   if (!config?.key) {
     throw new Error(`AI 模型未配置 (${tier})。请在 .env 中设置 VLM_API_KEY`);
   }
+
+  // 预估 token（粗略：字符数 / 2）
+  const estimatedTokens = JSON.stringify(messages).length / 2;
+  checkTokenLimit(estimatedTokens);
 
   const body = {
     model: config.model,

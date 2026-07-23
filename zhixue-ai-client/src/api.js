@@ -126,3 +126,8 @@ api.favoriteCheck = (bvid) => http('/favorite/check?bvid=' + bvid);
 api.watchLaterAdd = (b) => http('/watch-later/add', { method: 'POST', body: b });
 api.watchLaterRemove = (b) => http('/watch-later/remove', { method: 'POST', body: b });
 api.watchLaterList = () => http('/watch-later/list');
+
+// 资料库
+api.docsList = () => http('/docs/list');
+api.docsUpload = (b) => http('/docs/upload', { method: 'POST', body: b });
+api.docsDelete = (b) => http('/docs/delete', { method: 'POST', body: b });
