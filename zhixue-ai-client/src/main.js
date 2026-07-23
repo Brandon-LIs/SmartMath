@@ -254,9 +254,7 @@ async function init() {
   el('me-name').textContent = state.user.name;
   el('me-name').style.cursor = 'pointer';
   el('me-name').addEventListener('click', showSettings);
-  el('topbar-login').addEventListener('click', showSettings);
-  
-  // 双重保险：直接 onclick 作为兜底
+  el('topbar-login').addEventListener('click', (e) => { e.stopPropagation(); showSettings(); });
   el('topbar-login').onclick = (e) => { e.stopPropagation(); showSettings(); };
   
   // 直接登录按钮 - 点击顶部栏用户名也可快速登录
@@ -687,13 +685,22 @@ async function renderPlayer(c) {
   const bvid = state.pendingBvid;
   if (!bvid) { c.innerHTML = '<div style="text-align:center;padding:40px;color:#94a3b8;">请先选择或搜索一个视频</div>'; return; }
 
+  // 确保 video.js 样式加载
+  if (!document.getElementById('vjs-style')) {
+    const link = document.createElement('link');
+    link.id = 'vjs-style';
+    link.rel = 'stylesheet';
+    link.href = 'https://cdn.jsdmirror.cn/npm/video.js@8.16.1/dist/video-js.min.css';
+    document.head.appendChild(link);
+  }
+
   c.innerHTML = `
     <div style="display:grid;grid-template-columns:1fr 420px;gap:14px;height:calc(100vh - 100px);">
       <div style="display:flex;flex-direction:column;">
         <div style="position:relative;background:#000;border-radius:10px;overflow:hidden;">
-          <video id="player-video" controls
+          <video id="player-video" class="video-js vjs-big-play-centered vjs-fluid" controls playsinline webkit-playsinline
             style="width:100%;display:block;max-height:65vh;background:#000;"
-            poster="" playsinline></video>
+            data-setup='{"fluid":true,"playbackRates":[0.5,0.75,1,1.25,1.5,2],"controlBar":{"children":["playToggle","volumePanel","currentTimeDisplay","progressControl","durationDisplay","fullscreenToggle"]}}'></video>
           <div id="player-overlay" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(0,0,0,.7);color:#fff;font-size:14px;gap:8px;z-index:2;">
             <div class="loading-dots"><span></span><span></span><span></span></div>
             <div>加载视频中...</div>
@@ -728,9 +735,10 @@ async function renderPlayer(c) {
       </div>
     </div>`;
 
-  let subtitle = [];
+let subtitle = [];
   let subtitleFullText = '';
   let qaSec = 0;
+  let player = null;
 
   document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -741,8 +749,41 @@ async function renderPlayer(c) {
     });
   });
 
-  const video = el('player-video');
-  const overlay = el('player-overlay');
+  // 初始化 video.js 播放器
+  async function initPlayer(src) {
+    if (!window.videojs) {
+      await loadScript('https://cdn.jsdmirror.cn/npm/video.js@8.16.1/dist/video.min.js');
+    }
+    if (player) { player.dispose(); player = null; }
+    if (!window.videojs) {
+      await loadScript('https://cdn.jsdmirror.cn/npm/video.js@8.16.1/dist/video.min.js');
+    }
+    player = videojs('player-video', {
+      fluid: true,
+      playbackRates: [0.5, 0.75, 1, 1.25, 1.5, 2],
+      controls: true,
+      autoplay: false,
+      sources: [{ src, type: 'video/mp4' }],
+      controlBar: {
+        children: ['playToggle', 'volumePanel', 'currentTimeDisplay', 'progressControl', 'durationDisplay', 'fullscreenToggle']
+      }
+    });
+    player.on('error', () => {
+      console.error('Video.js error:', player.error());
+      el('player-msg').textContent = '播放出错，尝试切换画质或使用嵌入播放器';
+    });
+  }
+
+  function loadScript(url) {
+    return new Promise((resolve, reject) => {
+      if (document.querySelector(`script[src="${url}"]`)) return resolve();
+      const script = document.createElement('script');
+      script.src = url;
+      script.onload = () => resolve();
+      script.onerror = reject;
+      document.head.appendChild(script);
+    });
+  }
 
   async function loadVideo(qn) {
     overlay.style.display = 'flex';
@@ -750,8 +791,7 @@ async function renderPlayer(c) {
     try {
       const r = await api.biliPlayUrl(bvid, qn || 80);
       if (r.ok && r.videoUrls?.length) {
-        video.src = r.videoUrls[0].url;
-        video.style.display = 'block';
+        await initPlayer(r.videoUrls[0].url);
         overlay.style.display = 'none';
         const sel = el('player-quality');
         const qLabels = { 120: '4K', 80: '1080P', 64: '720P', 32: '480P', 16: '360P', 6: '240P' };
@@ -759,7 +799,7 @@ async function renderPlayer(c) {
           `<option value="${q}" ${q === r.quality ? 'selected' : ''}>${r.acceptDescription[i] || qLabels[q] || q + 'P'}</option>`
         ).join('');
         el('player-msg').textContent = '';
-        api.videoInfo(bvid).then(info => { if (info.ok && info.info?.pic) video.poster = info.info.pic; }).catch(() => {});
+        api.videoInfo(bvid).then(info => { if (info.ok && info.info?.pic) { const poster = document.querySelector('.vjs-poster'); if (poster) poster.style.backgroundImage = `url(${info.info.pic})`; } }).catch(() => {});
         return true;
       }
     } catch {}
@@ -780,13 +820,12 @@ async function renderPlayer(c) {
           <div style="font-weight:600;font-size:16px;">直接播放（嵌入B站播放器）</div>
           <div style="font-size:12px;color:#aaa;margin:8px 0;">画质受限 · 登录B站可解锁高清</div>
           <button class="btn btn-primary" id="player-bili-login" style="font-size:13px;padding:8px 20px;margin-bottom:6px;">🔑 登录 B站</button>
-          <div><button class="btn" id="player-play-embed" style="font-size:12px;">▶ 直接播放</button></div>
-        </div>`;
+          <div><button class="btn" id="player-play-embed" style="font-size:12px;">▶ 直接播放</button></div>`;
       el('player-bili-login').addEventListener('click', showSettings);
       el('player-play-embed').addEventListener('click', () => {
         overlay.style.display = 'none';
-        video.style.display = 'none';
-        const container = video.parentElement;
+        if (player) { player.dispose(); player = null; }
+        const container = el('player-video').parentElement;
         container.style.position = 'relative';
         container.style.paddingTop = '56.25%';
         container.innerHTML = '<iframe src="https://player.bilibili.com/player.html?bvid=' + bvid + '&high_quality=1&autoplay=1&danmaku=1" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;" allowfullscreen></iframe>';
@@ -798,8 +837,7 @@ async function renderPlayer(c) {
   el('player-quality').addEventListener('change', async (e) => {
     const qn = e.target.value;
     if (!qn) return;
-    const ok = await loadVideo(Number(qn));
-    if (ok) { overlay.style.display = 'none'; el('player-msg').textContent = ''; }
+    await loadVideo(Number(qn));
   });
 
   async function loadSubtitleAndNotes() {
@@ -906,15 +944,8 @@ async function renderPlayer(c) {
 
   // 清理函数
   return function cleanup() {
-    if (video.src) {
-      video.pause();
-      video.src = '';
-      video.load();
-    }
+    if (player) { player.dispose(); player = null; }
     if (qrPollTimer) { clearInterval(qrPollTimer); qrPollTimer = null; }
-    video.removeAttribute('src');
-    video.removeAttribute('poster');
-    video.style.display = 'none';
     overlay.style.display = 'flex';
     overlay.innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div><div>加载视频中...</div>';
   };
@@ -1163,7 +1194,7 @@ async function renderDocs(c) {
     reader.readAsDataURL(file);
   });
 
-  await loadList();
+await loadList();
 }
 
 // ═══════════════════════════════════════════════════
