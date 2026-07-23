@@ -13,6 +13,7 @@ import {
 } from '../services/workflows.js';
 import { recommendVideos, aiSearchVideos } from '../services/recommend.js';
 import { visionChat, solveMathImage } from '../services/minimax.js';
+import { generateLessonOutline, generateSceneContent, generateFullLesson, synthesizeSpeech, getAvailableVoices } from '../services/aitutor.js';
 
 export const router = Router();
 
@@ -481,4 +482,71 @@ router.post('/docs/delete', (req, res, next) => {
     if (existsSync(filePath)) unlinkSync(filePath);
     res.json({ ok: true });
   } catch (e) { next(e); }
+});
+
+// ──── AI 自主讲课 ────
+router.post('/aitutor/generate-outline', async (req, res, next) => {
+  try {
+    const { topic, level = 'L2', track = 'exam', duration = 30, referenceText } = req.body || {};
+    if (!topic) return res.status(400).json({ ok: false, error: 'missing topic' });
+    const outline = await generateLessonOutline({ topic, level, track, duration, referenceText });
+    res.json({ ok: true, outline });
+  } catch (e) { next(e); }
+});
+
+router.post('/aitutor/generate-scene', async (req, res, next) => {
+  try {
+    const { outlineItem, userLevel, track, referenceText } = req.body || {};
+    if (!outlineItem) return res.status(400).json({ ok: false, error: 'missing outlineItem' });
+    const scene = await generateSceneContent({ outlineItem, userLevel, track, referenceText });
+    res.json({ ok: true, scene });
+  } catch (e) { next(e); }
+});
+
+router.post('/aitutor/generate-full', async (req, res, next) => {
+  try {
+    const { topic, level = 'L2', track = 'exam', duration = 30, referenceText } = req.body || {};
+    if (!topic) return res.status(400).json({ ok: false, error: 'missing topic' });
+    const lesson = await generateFullLesson({ topic, level, track, duration, referenceText });
+    res.json({ ok: true, lesson });
+  } catch (e) { next(e); }
+});
+
+// SSE 流式生成完整课程
+router.post('/aitutor/generate-full-stream', async (req, res, next) => {
+  try {
+    const { topic, level = 'L2', track = 'exam', duration = 30, referenceText } = req.body || {};
+    if (!topic) return res.status(400).json({ ok: false, error: 'missing topic' });
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
+
+    const send = (data) => res.write(`data: ${JSON.stringify(data)}\n\n`);
+
+    send({ stage: 'start', message: '开始生成课程...' });
+
+    const lesson = await generateFullLesson(
+      { topic, level, track, duration, referenceText },
+      (progress) => send({ stage: 'progress', ...progress })
+    );
+
+    send({ stage: 'complete', lesson });
+    res.write(`event: done\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+    res.end();
+  } catch (e) { next(e); }
+});
+
+// TTS 语音合成
+router.post('/aitutor/tts', async (req, res, next) => {
+  try {
+    const { text, voice = 'nova', model = 'tts-1' } = req.body || {};
+    if (!text) return res.status(400).json({ ok: false, error: 'missing text' });
+    const audioUrl = await synthesizeSpeech(text, voice, model);
+    res.json({ ok: true, audioUrl });
+  } catch (e) { next(e); }
+});
+
+router.get('/aitutor/voices', (req, res) => {
+  res.json({ ok: true, voices: getAvailableVoices() });
 });

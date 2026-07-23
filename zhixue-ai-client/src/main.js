@@ -291,7 +291,7 @@ async function go(page) {
   
   currentPage = page;
   document.querySelectorAll('[data-page]').forEach(n => n.classList.toggle('active', n.dataset.page === page));
-  const titles = { home: '学习中心', library: '视频库', player: '视频学习', wrong: '错题本', papers: '组卷', docs: '资料库' };
+  const titles = { home: '学习中心', library: '视频库', player: '视频学习', wrong: '错题本', papers: '组卷', docs: '资料库', aitutor: 'AI 讲课' };
   el('page-title').textContent = titles[page] || '智学AI';
   const c = el('content');
   c.innerHTML = '<div style="text-align:center;padding:40px;color:#94a3b8;">加载中...</div>';
@@ -303,6 +303,7 @@ async function go(page) {
     else if (page === 'wrong') { pageCleanup = await renderWrong(c); }
     else if (page === 'papers') { pageCleanup = await renderPapers(c); }
     else if (page === 'docs') { pageCleanup = await renderDocs(c); }
+    else if (page === 'aitutor') { pageCleanup = await renderAITutor(c); }
   } catch(e) { c.innerHTML = `<div class="card card-pad" style="border-color:#fca5a5;">❌ ${e.message}</div>`; }
   c.scrollTop = 0;
 }
@@ -1162,8 +1163,299 @@ async function renderDocs(c) {
 }
 
 // ═══════════════════════════════════════════════════
-// 工具函数
+// AI 自主讲课 — 参考 OpenMAIC
 // ═══════════════════════════════════════════════════
+async function renderAITutor(c) {
+  c.innerHTML = `
+    <div style="display:grid;grid-template-columns:360px 1fr;gap:14px;height:calc(100vh - 100px);">
+      <div class="card card-pad" style="overflow:auto;">
+        <h3>🎓 AI 讲课助手</h3>
+        <div style="margin:12px 0;">
+          <div style="font-size:12px;color:#64748b;margin-bottom:6px;">讲课主题</div>
+          <textarea id="tutor-topic" class="input" placeholder="例如：高中数学 函数的单调性 / 导数的几何意义 / 概率论 基础" style="height:80px;font-family:inherit;"></textarea>
+        </div>
+        <div style="margin:10px 0;">
+          <div style="font-size:12px;color:#64748b;margin-bottom:6px;">目标受众</div>
+          <select id="tutor-audience" class="input" style="width:100%;">
+            <option value="exam">高考同步</option>
+            <option value="strengthen">强基计划</option>
+            <option value="competition">竞赛提高</option>
+            <option value="basic">零基础入门</option>
+          </select>
+        </div>
+        <div style="margin:10px 0;">
+          <div style="font-size:12px;color:#64748b;margin-bottom:6px;">讲课时长</div>
+          <select id="tutor-duration" class="input" style="width:100%;">
+            <option value="10">10 分钟（微课）</option>
+            <option value="20" selected>20 分钟（标准课）</option>
+            <option value="40">40 分钟（完整课时）</option>
+          </select>
+        </div>
+        <div style="margin:10px 0;">
+          <div style="font-size:12px;color:#64748b;margin-bottom:6px;">教学风格</div>
+          <select id="tutor-style" class="input" style="width:100%;">
+            <option value="standard">标准教学</option>
+            <option value="inquiry">探究式引导</option>
+            <option value="socratic">苏格拉底式提问</option>
+            <option value="example">例题驱动</option>
+          </select>
+        </div>
+        <button class="btn btn-primary" id="tutor-generate" style="width:100%;margin-top:8px;">🚀 生成教案</button>
+        <div style="margin-top:12px;padding:8px;background:#fef3c7;border-radius:6px;font-size:11px;color:#92400e;">
+          💡 生成后可直接播放 TTS 语音，支持暂停/继续/倍速
+        </div>
+        <div id="tutor-outline" style="margin-top:12px;"></div>
+      </div>
+      <div class="card" style="overflow:hidden;display:flex;flex-direction:column;">
+        <div style="padding:10px 16px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;">
+          <h3 id="tutor-play-title">🎬 讲课播放</h3>
+          <div style="display:flex;gap:6px;">
+            <button class="btn" id="tutor-export" style="font-size:12px;">📄 导出教案</button>
+            <button class="btn" id="tutor-fullscreen" style="font-size:12px;">全屏</button>
+          </div>
+        </div>
+        <div id="tutor-player" style="flex:1;min-height:400px;display:flex;flex-direction:column;">
+          <div style="flex:1;display:flex;align-items:center;justify-content:center;color:#94a3b8;">
+            <div style="text-align:center;">
+              <div style="font-size:48px;margin-bottom:8px;">🎓</div>
+              <div style="font-size:14px;color:#64748b;">填写左侧主题，点击"生成教案"开始</div>
+            </div>
+          </div>
+          <div id="tutor-controls" style="display:none;padding:12px;border-top:1px solid #e2e8f0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="btn btn-primary" id="tutor-play">▶️ 播放</button>
+            <button class="btn" id="tutor-pause">⏸️ 暂停</button>
+            <button class="btn" id="tutor-stop">⏹️ 停止</button>
+            <select id="tutor-speed" class="input" style="width:auto;">
+              <option value="0.75">0.75x</option>
+              <option value="1" selected>1.0x</option>
+              <option value="1.25">1.25x</option>
+              <option value="1.5">1.5x</option>
+              <option value="2">2x</option>
+            </select>
+            <span id="tutor-progress" style="font-size:12px;color:#64748b;margin-left:auto;">00:00 / 00:00</span>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  let lessonData = null;
+  let currentUtterance = null;
+  let isPlaying = false;
+  let currentSection = 0;
+  let sections = [];
+  let startTime = 0;
+  let pausedAt = 0;
+
+  // 生成教案
+  el('tutor-generate').addEventListener('click', async () => {
+    const topic = el('tutor-topic').value.trim();
+    if (!topic) return alert('请输入讲课主题');
+    const btn = el('tutor-generate');
+    btn.textContent = '生成中...'; btn.disabled = true;
+    el('tutor-outline').innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 生成教案中...';
+    try {
+      const result = await api.generateLessonPlan({
+        topic,
+        audience: el('tutor-audience').value,
+        duration: Number(el('tutor-duration').value),
+        style: el('tutor-style').value,
+      });
+      lessonData = result.lesson;
+      sections = lessonData.sections || [];
+      renderOutline();
+      el('tutor-outline').innerHTML += '<div style="margin-top:8px;color:#16a34a;">✅ 教案生成完成，可点击播放</div>';
+      btn.textContent = '🔄 重新生成'; btn.disabled = false;
+      setupPlayer();
+    } catch(e) {
+      el('tutor-outline').innerHTML = '<div style="color:#ef4444;">' + e.message + '</div>';
+      btn.textContent = '🚀 生成教案'; btn.disabled = false;
+    }
+  });
+
+  function renderOutline() {
+    if (!lessonData) return;
+    const t = lessonData;
+    el('tutor-outline').innerHTML = `
+      <div style="font-size:13px;color:#1a2640;">
+        <div style="font-weight:700;margin-bottom:6px;">${t.title}</div>
+        <div style="font-size:11px;color:#64748b;margin-bottom:8px;">${t.audience} · ${t.duration}分钟 · ${t.styleLabel}</div>
+        <div style="border-top:1px solid #e2e8f0;padding-top:8px;">
+          ${t.sections.map((s, i) => `
+            <div style="margin:6px 0;padding:6px 8px;background:#f8fafc;border-radius:4px;cursor:pointer;" data-section="${i}">
+              <div style="font-weight:600;font-size:12px;">${i+1}. ${s.title} (${s.duration}min)</div>
+              <div style="font-size:10px;color:#64748b;margin-top:2px;">${s.summary}</div>
+            </div>
+          `).join('')}
+        </div>
+      </div>`;
+    el('tutor-outline').querySelectorAll('[data-section]').forEach(el => {
+      el.addEventListener('click', () => {
+        currentSection = Number(el.dataset.section);
+        setupPlayer();
+        el('tutor-player').scrollIntoView({ behavior: 'smooth' });
+      });
+    });
+  }
+
+  function setupPlayer() {
+    if (!lessonData || !sections.length) return;
+    const sec = sections[currentSection];
+    if (!sec) return;
+    const totalSec = sections.reduce((sum, s) => sum + s.duration, 0) * 60;
+    el('tutor-play-title').textContent = `🎬 ${sec.title}`;
+    el('tutor-player').innerHTML = `
+      <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;">
+        <div style="font-size:20px;font-weight:600;margin-bottom:8px;">${sec.title}</div>
+        <div style="font-size:13px;color:#64748b;margin-bottom:16px;line-height:1.8;max-width:600px;">${sec.content}</div>
+        <div style="font-size:11px;color:#94a3b8;">第 ${currentSection+1}/${sections.length} 节 · ${sec.duration} 分钟</div>
+      </div>
+      <div style="padding:12px;border-top:1px solid #e2e8f0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button class="btn btn-primary" id="tutor-play">▶️ 朗读本节</button>
+        <button class="btn" id="tutor-pause" disabled>⏸️ 暂停</button>
+        <button class="btn" id="tutor-stop">⏹️ 停止</button>
+        <select id="tutor-speed" class="input" style="width:auto;">
+          <option value="0.75">0.75x</option>
+          <option value="1" selected>1.0x</option>
+          <option value="1.25">1.25x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2x</option>
+        </select>
+        <span id="tutor-progress" style="font-size:11px;color:#64748b;margin-left:auto;">00:00 / ${formatTime(totalSec)}</span>
+      </div>`;
+    el('tutor-controls').style.display = 'flex';
+    bindPlayerControls();
+  }
+
+  function bindPlayerControls() {
+    el('tutor-play').addEventListener('click', speakSection);
+    el('tutor-pause').addEventListener('click', pauseSpeech);
+    el('tutor-stop').addEventListener('click', stopSpeech);
+    el('tutor-speed').addEventListener('change', (e) => {
+      if (currentUtterance) { stopSpeech(); speakSection(); }
+    });
+  }
+
+  function speakSection() {
+    if (!lessonData || !sections.length) return;
+    const sec = sections[currentSection];
+    if (!sec) return;
+    const text = sec.content;
+    if (!text.trim()) return nextSection();
+
+    // 停止当前
+    if (currentUtterance) speechSynthesis.cancel();
+
+    // 使用 MiniMax TTS (通过后端代理)
+    playTTS(text).then(() => nextSection()).catch(() => {
+      // 降级到浏览器 TTS
+      currentUtterance = new SpeechSynthesisUtterance(text);
+      currentUtterance.rate = Number(el('tutor-speed').value);
+      currentUtterance.lang = 'zh-CN';
+      currentUtterance.onend = () => { nextSection(); };
+      currentUtterance.onerror = () => { nextSection(); };
+      speechSynthesis.speak(currentUtterance);
+    });
+
+    isPlaying = true;
+    startTime = Date.now() - pausedAt;
+    el('tutor-play').disabled = true;
+    el('tutor-pause').disabled = false;
+    el('tutor-stop').disabled = false;
+    updateProgressLoop();
+  }
+
+  async function playTTS(text) {
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, voice: 'female-teacher', speed: el('tutor-speed').value }),
+      });
+      if (!res.ok) throw new Error('TTS 失败');
+      const blob = await res.blob();
+      const audio = new Audio(URL.createObjectURL(blob));
+      audio.playbackRate = Number(el('tutor-speed').value);
+      return new Promise((resolve, reject) => {
+        audio.onended = resolve;
+        audio.onerror = reject;
+        audio.play();
+      });
+    } catch {
+      throw new Error('TTS 不可用');
+    }
+  }
+
+  function pauseSpeech() {
+    if (currentUtterance) speechSynthesis.pause();
+    pausedAt = Date.now() - startTime;
+    el('tutor-play').disabled = false;
+    el('tutor-pause').disabled = true;
+  }
+
+  function stopSpeech() {
+    if (currentUtterance) { speechSynthesis.cancel(); currentUtterance = null; }
+    isPlaying = false;
+    pausedAt = 0;
+    el('tutor-play').disabled = false;
+    el('tutor-pause').disabled = true;
+    el('tutor-stop').disabled = true;
+    clearInterval(progressTimer);
+  }
+
+  function nextSection() {
+    if (currentSection < sections.length - 1) {
+      currentSection++;
+      setupPlayer();
+      speakSection();
+    } else {
+      stopSpeech();
+      showToast('🎉 课程播放完成', 'success');
+    }
+  }
+
+  function formatTime(sec) {
+    const m = Math.floor(sec/60), s = sec%60;
+    return `${m.toString().padStart(2,'0')}:${s.toString().padStart(2,'0')}`;
+  }
+
+  let progressTimer;
+  function updateProgressLoop() {
+    clearInterval(progressTimer);
+    progressTimer = setInterval(() => {
+      if (!isPlaying) return;
+      const elapsed = Math.floor((Date.now() - startTime) / 1000);
+      const totalSec = sections.reduce((sum, s) => sum + s.duration, 0) * 60;
+      el('tutor-progress').textContent = formatTime(elapsed) + ' / ' + formatTime(totalSec);
+    }, 500);
+  }
+
+  // 导出教案
+  el('tutor-export').addEventListener('click', () => {
+    if (!lessonData) return alert('请先生成教案');
+    const md = lessonData.sections.map((s, i) => `## ${i+1}. ${s.title} (${s.duration}min)\n\n${s.content}\n`).join('\n\n');
+    const blob = new Blob([`# ${lessonData.title}\n\n${md}`], { type: 'text/markdown' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${lessonData.title}.md`;
+    a.click();
+  });
+
+  el('tutor-fullscreen').addEventListener('click', () => {
+    if (!lessonData) return alert('请先生成教案');
+    const url = 'data:text/html;charset=utf-8,' + encodeURIComponent(`
+      <!DOCTYPE html><html><head><meta charset="UTF-8"><title>${lessonData.title}</title>
+      <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+      <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+      <style>body{font-family:Georgia,serif;max-width:800px;margin:0 auto;padding:40px;line-height:1.8;}h1{text-align:center;border-bottom:2px solid #333;padding-bottom:10px;}h2{border-bottom:1px solid #ccc;padding-bottom:4px;margin-top:30px;}.math{text-align:center;margin:12px 0;}</style></head><body>
+      <h1>${lessonData.title}</h1>
+      <p><strong>受众：</strong>${lessonData.audience} · <strong>时长：</strong>${lessonData.duration}分钟 · <strong>风格：</strong>${lessonData.styleLabel}</p>
+      ${lessonData.sections.map(s => `<h2>${s.title} (${s.duration}min)</h2><div>${s.content}</div>`).join('')}
+      <script>renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}]});</script>
+      </body></html>
+    `);
+    window.open(url, '_blank');
+  });
+}
 
 function printPaper(md) {
   const w = window.open('', '_blank');

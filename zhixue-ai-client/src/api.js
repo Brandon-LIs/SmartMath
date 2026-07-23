@@ -131,3 +131,11 @@ api.watchLaterList = () => http('/watch-later/list');
 api.docsList = () => http('/docs/list');
 api.docsUpload = (b) => http('/docs/upload', { method: 'POST', body: b });
 api.docsDelete = (b) => http('/docs/delete', { method: 'POST', body: b });
+
+// AI 自主讲课
+api.aitutorOutline = (b) => http('/aitutor/generate-outline', { method: 'POST', body: b });
+api.aitutorScene = (b) => http('/aitutor/generate-scene', { method: 'POST', body: b });
+api.aitutorFull = (b) => http('/aitutor/generate-full', { method: 'POST', body: b });
+api.aitutorFullStream = (b, cb) => ssePost('/aitutor/generate-full-stream', b, cb);
+api.aitutorTTS = (b) => http('/aitutor/tts', { method: 'POST', body: b });
+api.aitutorVoices = () => http('/aitutor/voices');
