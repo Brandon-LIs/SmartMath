@@ -1,13 +1,65 @@
 import { chat, streamToTokens, SYSTEM_PROMPT } from './deepseek.js';
 import { findPoint, flattenPoints } from './knowledge_graph.js';
 import { getVideo } from './bilibili_videos.js';
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const CACHE_DIR = join(__dirname, '../data/ai_cache');
+mkdirSync(CACHE_DIR, { recursive: true });
+
+const AI_SUMMARY_CACHE_FILE = join(CACHE_DIR, 'video_summaries.json');
+
+function loadCache() {
+  try {
+    if (existsSync(AI_SUMMARY_CACHE_FILE)) {
+      return JSON.parse(readFileSync(AI_SUMMARY_CACHE_FILE, 'utf-8'));
+    }
+  } catch {}
+  return {};
+}
+
+function saveCache(cache) {
+  writeFileSync(AI_SUMMARY_CACHE_FILE, JSON.stringify(cache, null, 2), 'utf-8');
+}
+
+function getCacheKey(bvid, userLevel) {
+  return `${bvid}_${userLevel}`;
+}
+
+function getCachedSummary(bvid, userLevel) {
+  const cache = loadCache();
+  const key = getCacheKey(bvid, userLevel);
+  const entry = cache[key];
+  if (entry && Date.now() - entry.timestamp < 30 * 24 * 60 * 60 * 1000) { // 30天有效期
+    return entry.summary;
+  }
+  return null;
+}
+
+function setCachedSummary(bvid, userLevel, summary) {
+  const cache = loadCache();
+  const key = getCacheKey(bvid, userLevel);
+  cache[key] = { summary, timestamp: Date.now() };
+  saveCache(cache);
+}
 
 /**
  * 从整段字幕中自动识别知识点、生成结构化笔记。
  * 参考 NovaForge 7步结构：
  * ①概念引入 ②核心原理 ③方法技巧 ④典型示例 ⑤实战 ⑥巩固练习 ⑦总结复盘
  */
-export async function generateVideoFullNote({ subtitleText, userLevel, onToken }) {
+export async function generateVideoFullNote({ subtitleText, userLevel, onToken, bvid }) {
+  // 检查缓存（仅当有 bvid 时）
+  if (bvid && !onToken) {
+    const cached = getCachedSummary(bvid, userLevel);
+    if (cached) {
+      console.log(`[Workflows] 命中缓存: ${bvid}`);
+      return cached;
+    }
+  }
+
   const messages = [
     { role: 'system', content: `${SYSTEM_PROMPT}\n\n特别注意：用户刚刚看完这个视频，你是帮他巩固+整理。输出要实用、可打印、能直接用于复习。` },
     {
@@ -37,7 +89,10 @@ ${subtitleText.slice(0, 15000)}
   } else {
     const result = await chat('pro', messages, { temperature: 0.55, maxTokens: 5000 });
     if (result.usedMiniMax) console.warn('[Workflows] 使用了 MiniMax 兜底');
-    return result.content;
+    const content = result.content;
+    // 缓存结果（仅当有 bvid 时）
+    if (bvid) setCachedSummary(bvid, userLevel, content);
+    return content;
   }
 }
 

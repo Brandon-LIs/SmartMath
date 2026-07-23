@@ -256,6 +256,9 @@ async function init() {
   el('me-name').addEventListener('click', showSettings);
   el('topbar-login').addEventListener('click', showSettings);
   
+  // 双重保险：直接 onclick 作为兜底
+  el('topbar-login').onclick = (e) => { e.stopPropagation(); showSettings(); };
+  
   // 直接登录按钮 - 点击顶部栏用户名也可快速登录
   const meInfo = el('me-name').parentElement;
   meInfo.style.cursor = 'pointer';
@@ -807,7 +810,7 @@ async function renderPlayer(c) {
         subtitleFullText = sub.subtitle.map(s => '[' + s.from.toFixed(1) + 's] ' + s.text).join('\n');
         el('tab-note').innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 生成笔记中...';
         let noteBuf = '';
-        await api.videoNoteSSE({ subtitleText: subtitleFullText }, (delta) => {
+        await api.videoNoteSSE({ subtitleText: subtitleFullText, bvid }, (delta) => {
           noteBuf += delta;
           const d = el('tab-note');
           d.innerHTML = '<div class="markdown" style="font-size:13px;"></div>';
@@ -835,7 +838,7 @@ async function renderPlayer(c) {
       btn.textContent = '内容已加载，正在生成AI笔记...';
       el('tab-note').innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div> 生成笔记中...';
       let noteBuf = '';
-      await api.videoNoteSSE({ subtitleText: subtitleFullText }, (delta) => {
+      await api.videoNoteSSE({ subtitleText: subtitleFullText, bvid }, (delta) => {
         noteBuf += delta;
         const d = el('tab-note');
         d.innerHTML = '<div class="markdown" style="font-size:13px;"></div>';
@@ -890,6 +893,7 @@ async function renderPlayer(c) {
       let buf = '';
       await api.videoNoteSSE({
         subtitleText: subtitleFullText.slice(0, 8000),
+        bvid,
       }, (delta) => {
         buf += delta;
         const d = el('tab-practice');

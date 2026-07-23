@@ -128,14 +128,14 @@ router.post('/notes/generate', async (req, res, next) => {
 
 router.post('/notes/video-full', async (req, res, next) => {
   try {
-    const { subtitleText } = req.body || {};
+    const { subtitleText, bvid } = req.body || {};
     if (!subtitleText) return res.status(400).json({ ok: false, error: 'missing subtitleText' });
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     await generateVideoFullNote({ subtitleText, userLevel: req.user.level, onToken: (t) => {
       res.write(`data: ${JSON.stringify({ delta: t })}\n\n`);
-    } });
+    }, bvid });
     res.write(`event: done\ndata: ${JSON.stringify({ ok: true })}\n\n`);
     res.end();
   } catch (e) {

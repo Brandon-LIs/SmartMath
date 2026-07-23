@@ -36,7 +36,7 @@ async function http(path, opts) {
   return res.json();
 }
 
-async function ssePost(path, body, onDelta) {
+async function ssePost(path, body, onDelta, opts = {}) {
   const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
   const sess = getSessdata();
   if (sess) headers['X-Bili-Sessdata'] = sess;
@@ -47,27 +47,54 @@ async function ssePost(path, body, onDelta) {
   if (cfg.textKey) headers['X-Api-Text-Key'] = cfg.textKey;
   if (cfg.textBase) headers['X-Api-Text-Base'] = cfg.textBase;
   if (cfg.textModel) headers['X-Api-Text-Model'] = cfg.textModel;
-  const res = await fetch(BASE + path, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(await res.text());
-  const reader = res.body.getReader();
-  const dec = new TextDecoder('utf-8');
-  let buf = '';
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    const blocks = buf.split('\n\n');
-    buf = blocks.pop() || '';
-    for (const block of blocks) {
-      let ds = '';
-      for (const l of block.split('\n')) { if (l.startsWith('data:')) ds += l.slice(5).trim(); }
-      if (!ds) continue;
-      try { const d = JSON.parse(ds); if (d.delta) onDelta(d.delta); } catch {}
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), opts.timeout || 180000); // 3分钟超时
+
+  try {
+    const res = await fetch(BASE + path, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    if (!res.ok) throw new Error(await res.text());
+
+    const reader = res.body.getReader();
+    const dec = new TextDecoder('utf-8');
+    let buf = '';
+    let lastHeartbeat = Date.now();
+    
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const blocks = buf.split('\n\n');
+      buf = blocks.pop() || '';
+      
+      for (const block of blocks) {
+        if (!block.trim()) continue;
+        if (block.startsWith(':')) { // heartbeat
+          lastHeartbeat = Date.now();
+          continue;
+        }
+        let ds = '';
+        for (const l of block.split('\n')) { 
+          if (l.startsWith('data:')) ds += l.slice(5).trim(); 
+        }
+        if (!ds) continue;
+        try { 
+          const d = JSON.parse(ds); 
+          if (d.delta) onDelta(d.delta);
+          if (d.done) return; // 服务端发送结束信号
+        } catch {}
+      }
     }
+  } catch (e) {
+    clearTimeout(timeout);
+    if (e.name === 'AbortError') throw new Error('请求超时，请重试');
+    throw e;
   }
 }
 
