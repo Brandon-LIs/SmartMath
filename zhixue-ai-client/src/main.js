@@ -785,6 +785,8 @@ let subtitle = [];
     });
   }
 
+  const overlay = el('player-overlay');
+
   async function loadVideo(qn) {
     overlay.style.display = 'flex';
     overlay.innerHTML = '<div class="loading-dots"><span></span><span></span><span></span></div><div>加载视频中...</div>';
