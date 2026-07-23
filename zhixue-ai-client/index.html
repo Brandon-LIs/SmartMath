@@ -93,6 +93,10 @@
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-thumb { background: #d6dde8; border-radius: 3px; }
     ::-webkit-scrollbar-thumb:hover { background: #b4becc; }
+    /* video.js 全屏填充 */
+    .video-js.vjs-fullscreen { border-radius: 0 !important; }
+    .video-js.vjs-fullscreen video { object-fit: contain; width: 100% !important; height: 100% !important; }
+    .video-js .vjs-big-play-button { top: 50% !important; left: 50% !important; transform: translate(-50%,-50%) !important; }
   </style>
 </head>
 <body>

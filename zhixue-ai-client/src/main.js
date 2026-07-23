@@ -234,7 +234,13 @@ function showSettings() {
 }
 
 async function init() {
-  try { state.user = (await api.me()).user; } catch { state.user = { name: '同学', level: 'L2', track: 'exam' }; }
+  // api.me() 加超时，防止阻塞首页
+  try {
+    state.user = await Promise.race([
+      api.me().then(r => r.user),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000))
+    ]);
+  } catch { state.user = { name: '同学', level: 'L2', track: 'exam' }; }
 
   document.querySelectorAll('[data-page]').forEach(n =>
     n.addEventListener('click', () => go(n.dataset.page)));
@@ -313,26 +319,7 @@ async function go(page) {
 // 首页 — AI 推荐视频 + 快捷入口 + 学习统计
 // ═══════════════════════════════════════════════════
 async function renderHome(c) {
-  let recVids = [], mastery = [], wrongs = [], recText = '', featured = [], videoCount = 0;
-  // 并行加载，互不阻塞
-  const [r1, r2, r3, r4, r5, r6] = await Promise.allSettled([
-    api.recommendVideos(),
-    api.featured(),
-    api.mastery(),
-    api.wrong(),
-    api.recommend(),
-    api.videos(),
-  ]);
-  if (r1.status === 'fulfilled') recVids = r1.value.videos || [];
-  if (r2.status === 'fulfilled') featured = r2.value.videos || [];
-  if (r3.status === 'fulfilled') mastery = r3.value.mastery || [];
-  if (r4.status === 'fulfilled') wrongs = r4.value.wrong || [];
-  if (r5.status === 'fulfilled') recText = r5.value.text || '';
-  if (r6.status === 'fulfilled') videoCount = r6.value.videos?.length || 0;
-
-  const weakCount = mastery.filter(m => m.mastery < 0.5).length;
-  const masteryById = Object.fromEntries(mastery.map(m => [m.knowledge_id, m.mastery]));
-
+  // 立即渲染骨架，让用户看到页面
   c.innerHTML = `
     <div style="margin-bottom:18px;">
       <div style="font-size:22px;font-weight:800;">同学你好，今天学什么？</div>
@@ -340,20 +327,20 @@ async function renderHome(c) {
     </div>
 
     <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:18px;">
-      <div class="card card-pad"><span style="font-size:11px;color:#64748b;">薄弱知识点</span><div style="font-size:22px;font-weight:700;color:#ef4444;">${weakCount}</div></div>
-      <div class="card card-pad"><span style="font-size:11px;color:#64748b;">错题数</span><div style="font-size:22px;font-weight:700;color:#f59e0b;">${wrongs.length}</div></div>
-      <div class="card card-pad"><span style="font-size:11px;color:#64748b;">种子视频</span><div style="font-size:22px;font-weight:700;color:#2563eb;">${videoCount}</div></div>
+      <div class="card card-pad" id="h-weak"><span style="font-size:11px;color:#64748b;">薄弱知识点</span><div style="font-size:22px;font-weight:700;color:#ef4444;">...</div></div>
+      <div class="card card-pad" id="h-wrong"><span style="font-size:11px;color:#64748b;">错题数</span><div style="font-size:22px;font-weight:700;color:#f59e0b;">...</div></div>
+      <div class="card card-pad" id="h-videos"><span style="font-size:11px;color:#64748b;">种子视频</span><div style="font-size:22px;font-weight:700;color:#2563eb;">...</div></div>
       <div class="card card-pad" style="cursor:pointer;" data-page="library"><span style="font-size:11px;color:#64748b;">B 站搜索 →</span><div style="font-size:16px;font-weight:600;">任意视频即学</div></div>
     </div>
 
     <div style="margin-bottom:18px;">
       <div class="section-title"><h3>🤖 AI 为你推荐视频</h3></div>
-      <div id="rec-vids" style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px;"></div>
+      <div id="rec-vids" style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px;"><div style="color:#94a3b8;padding:10px;">加载中...</div></div>
     </div>
 
     <div style="margin-bottom:18px;">
       <div class="section-title"><h3>⭐ 编辑推荐 · MST 系列</h3><div class="more" style="font-size:12px;color:#64748b;">精选竞赛/强基/压轴课程</div></div>
-      <div id="featured-vids" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;"></div>
+      <div id="featured-vids" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;"><div style="color:#94a3b8;">加载中...</div></div>
     </div>
 
     <div style="display:grid;grid-template-columns:1.5fr 1fr;gap:14px;">
@@ -367,7 +354,7 @@ async function renderHome(c) {
       </div>
     </div>
 
-    ${recText ? `<div class="card card-pad" style="margin-top:14px;"><h3>💡 学习建议</h3><div class="markdown" style="font-size:13px;" id="rec-tip"></div></div>` : ''}
+    <div id="h-rec-tip" style="display:none;"></div>
 
     <div class="card card-pad" id="vision-card" style="margin-top:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -385,63 +372,82 @@ async function renderHome(c) {
     </div>
 
     <div class="card card-pad" style="margin-top:14px;cursor:pointer;" data-page="wrong">
-      <h3>📕 错题本 (${wrongs.length})</h3>
+      <h3>📕 错题本 (<span id="h-wrong-count">0</span>)</h3>
       <div style="color:#64748b;font-size:13px;">归类管理 · 同类变式</div>
     </div>
   `;
 
-  // 渲染推荐视频
-  const rv = el('rec-vids');
-  (recVids.length ? recVids.slice(0, 6) : []).forEach(v => {
-    const card = document.createElement('div');
-    card.className = 'card card-pad hover';
-    card.style.cursor = 'pointer';
-    card.innerHTML = `
-      <div style="display:flex;gap:10px;align-items:start;">
-        <div style="width:120px;height:68px;background:#1e293b;border-radius:6px;flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:20px;">
-          <img src="${v.cover}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none';this.parentElement.textContent='🎬'" referrerpolicy="no-referrer" loading="lazy">
-        </div>
-        <div style="flex:1;min-width:0;">
-          <div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v.title}</div>
-          <div style="font-size:11px;color:#64748b;">${v.up} · ${v.level === 'competition' ? '竞赛' : v.level === 'strengthen' ? '强基' : '高考'}</div>
-          <div style="font-size:11px;color:#94a3b8;margin-top:2px;">${v.reason || v.chapter || ''}</div>
-        </div>
-      </div>`;
-    card.addEventListener('click', () => { state.pendingBvid = v.bvid; go('player'); });
-    rv.appendChild(card);
-  });
-  if (!recVids.length) rv.innerHTML = '<div style="color:#94a3b8;padding:10px;">学习数据不足，先去搜视频看吧！</div>';
+  // 异步加载数据（不阻塞页面渲染）
+  const timeout = (p, ms) => Promise.race([p, new Promise(r => setTimeout(r, ms))]);
 
-  // 编辑推荐
-  const fv = el('featured-vids');
-  (featured.length ? featured.slice(0, 8) : []).forEach(v => {
-    const card = document.createElement('div');
-    card.className = 'card hover';
-    card.style.cssText = 'cursor:pointer;padding:10px;border-left:3px solid #f97316;';
-    card.innerHTML = `
-      <div style="display:flex;gap:8px;">
-        <div style="width:80px;height:45px;background:#1e293b;border-radius:4px;flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:16px;">
-          <img src="${v.cover}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none';this.parentElement.textContent='🎬'" referrerpolicy="no-referrer" loading="lazy">
-        </div>
-        <div style="flex:1;min-width:0;">
-          <div style="display:flex;gap:4px;align-items:center;margin-bottom:2px;">
-            <span class="badge yellow" style="font-size:10px;">⭐ 编辑推荐</span>
-            <span style="font-size:11px;color:#64748b;">${v.up}</span>
-          </div>
-          <div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v.title}</div>
-          <div style="font-size:11px;color:#94a3b8;">${v.chapter || ''}</div>
-        </div>
-      </div>`;
-    card.addEventListener('click', () => { state.pendingBvid = v.bvid; go('player'); });
-    fv.appendChild(card);
-  });
-  if (!featured.length) fv.innerHTML = '<div style="color:#94a3b8;font-size:13px;">暂无推荐</div>';
+  timeout(Promise.allSettled([
+    api.mastery().then(r => {
+      const mastery = r.mastery || [];
+      const weak = mastery.filter(m => m.mastery < 0.5).length;
+      el('h-weak').querySelector('div').textContent = weak || 0;
+    }),
+    api.wrong().then(r => {
+      const w = r.wrong || [];
+      el('h-wrong').querySelector('div').textContent = w.length;
+      el('h-wrong-count').textContent = w.length;
+    }),
+    api.videos().then(r => {
+      const cnt = r.videos?.length || 0;
+      el('h-videos').querySelector('div').textContent = cnt;
+    }),
+  ]), 5000).catch(() => {});
 
+  // AI 推荐（可能慢，单独加载）
+  timeout(api.featured().then(r => {
+    const featured = r.videos || [];
+    const fv = el('featured-vids');
+    if (!fv) return;
+    fv.innerHTML = featured.slice(0, 8).map(v => `
+      <div class="card hover" style="cursor:pointer;padding:10px;border-left:3px solid #f97316;">
+        <div style="display:flex;gap:8px;"><div style="width:80px;height:45px;background:#1e293b;border-radius:4px;flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:16px;">
+          <img src="${v.cover}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none';this.parentElement.textContent='🎬'" referrerpolicy="no-referrer" loading="lazy"></div>
+          <div style="flex:1;min-width:0;"><div style="display:flex;gap:4px;align-items:center;margin-bottom:2px;"><span class="badge yellow" style="font-size:10px;">⭐ 编辑推荐</span><span style="font-size:11px;color:#64748b;">${v.up}</span></div>
+          <div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v.title}</div>
+          <div style="font-size:11px;color:#94a3b8;">${v.chapter || ''}</div></div></div>
+      </div>`).join('') || '<div style="color:#94a3b8;font-size:13px;">暂无推荐</div>';
+    // 绑定点击
+    fv.querySelectorAll('.hover').forEach((card, i) => {
+      card.addEventListener('click', () => { state.pendingBvid = featured[i]?.bvid; if (state.pendingBvid) go('player'); });
+    });
+  }), 8000).catch(() => {});
+
+  timeout(api.recommendVideos().then(r => {
+    const recVids = r.videos || [];
+    el('rec-vids').innerHTML = recVids.length ? recVids.slice(0, 6).map(v => `
+      <div class="card card-pad hover" style="cursor:pointer;padding:10px;">
+        <div style="display:flex;gap:10px;align-items:start;">
+          <div style="width:120px;height:68px;background:#1e293b;border-radius:6px;flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:20px;">
+            <img src="${v.cover}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none';this.parentElement.textContent='🎬'" referrerpolicy="no-referrer" loading="lazy"></div>
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v.title}</div>
+            <div style="font-size:11px;color:#64748b;">${v.up} · ${v.level === 'competition' ? '竞赛' : v.level === 'strengthen' ? '强基' : '高考'}</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">${v.reason || v.chapter || ''}</div></div></div></div>
+    `).join('') : '<div style="color:#94a3b8;padding:10px;">学习数据不足，先去搜视频看吧！</div>';
+    // 绑定点击
+    el('rec-vids').querySelectorAll('.hover').forEach((card, i) => {
+      if (recVids[i]) card.addEventListener('click', () => { state.pendingBvid = recVids[i].bvid; go('player'); });
+    });
+  }), 8000).catch(() => {});
+
+  timeout(api.recommend().then(r => {
+    const recText = r.text || '';
+    if (!recText) return;
+    const tip = el('h-rec-tip');
+    if (!tip) return;
+    tip.style.display = 'block';
+    tip.className = 'card card-pad';
+    tip.style.marginTop = '14px';
+    tip.innerHTML = `<h3>💡 学习建议</h3><div class="markdown" style="font-size:13px;" id="rec-tip"></div>`;
+    renderMarkdown(el('rec-tip'), recText);
+  }), 10000).catch(() => {});
+
+  // 页面内导航绑定
   document.querySelectorAll('[data-page]').forEach(n => n.addEventListener('click', () => go(n.dataset.page)));
-  if (recText) {
-    const tip = el('rec-tip');
-    renderMarkdown(tip, recText);
-  }
 
   // Vision
   el('vision-file')?.addEventListener('change', (e) => {
@@ -699,8 +705,8 @@ async function renderPlayer(c) {
       <div style="display:flex;flex-direction:column;">
         <div style="position:relative;background:#000;border-radius:10px;overflow:hidden;">
           <video id="player-video" class="video-js vjs-big-play-centered vjs-fluid" controls playsinline webkit-playsinline
-            style="width:100%;display:block;max-height:65vh;background:#000;"
-            data-setup='{"fluid":true,"playbackRates":[0.5,0.75,1,1.25,1.5,2],"controlBar":{"children":["playToggle","volumePanel","currentTimeDisplay","progressControl","durationDisplay","fullscreenToggle"]}}'></video>
+            style="width:100%;display:block;background:#000;"
+            data-setup='{"fluid":true,"playbackRates":[0.5,0.8,1,1.25,1.5,2,3],"controlBar":{"children":["playToggle","volumePanel","currentTimeDisplay","progressControl","durationDisplay","fullscreenToggle"]}}'></video>
           <div id="player-overlay" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(0,0,0,.7);color:#fff;font-size:14px;gap:8px;z-index:2;">
             <div class="loading-dots"><span></span><span></span><span></span></div>
             <div>加载视频中...</div>
