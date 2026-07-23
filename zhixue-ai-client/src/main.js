@@ -25,6 +25,28 @@ let currentPage = 'home';
 let qrPollTimer = null;
 let pageCleanup = null;
 
+// Toast 通知系统
+function showToast(msg, type = 'info', duration = 4000) {
+  const container = document.getElementById('toast-container') || (() => {
+    const c = document.createElement('div');
+    c.id = 'toast-container';
+    c.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:9999;display:flex;flex-direction:column;gap:8px;pointer-events:none;';
+    document.body.appendChild(c);
+    return c;
+  })();
+  const toast = document.createElement('div');
+  const colors = { info: '#2563eb', success: '#16a34a', warning: '#f59e0b', error: '#ef4444' };
+  toast.style.cssText = `background:${colors[type]};color:#fff;padding:12px 16px;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.15);font-size:13px;max-width:320px;animation:slideIn .3s ease;pointer-events:auto;`;
+  toast.textContent = msg;
+  container.appendChild(toast);
+  setTimeout(() => { toast.style.animation = 'slideOut .3s ease'; setTimeout(() => toast.remove(), 300); }, duration);
+}
+
+// 添加 toast 动画样式
+const style = document.createElement('style');
+style.textContent = '@keyframes slideIn{from{opacity:0;transform:translateX(100px)}to{opacity:1;transform:translateX(0)}}@keyframes slideOut{from{opacity:1;transform:translateX(0)}to{opacity:0;transform:translateX(100px)}}';
+document.head.appendChild(style);
+
 function showSettings() {
   const overlay = document.createElement('div');
   overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:100;display:flex;align-items:center;justify-content:center;';

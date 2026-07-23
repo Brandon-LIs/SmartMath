@@ -1,35 +1,25 @@
 /**
  * MiniMax-M3 多模态模型服务
- * 仅用于图片/音频识别，不用于文本对话
+ * 既用于图片/音频识别，也用于文本对话（DeepSeek 额度用尽时的兜底）
  * 
  * 配置来源：环境变量 VLM_API_KEY / VLM_API_BASE / VLM_MODEL
  */
 import { getMultimodalConfig } from './deepseek.js';
 
 /**
- * 多模态图片理解
+ * 通用 MiniMax Chat Completions（文本对话 + 多模态）
  */
-export async function visionChat(imageUrl, prompt, opts = {}) {
+async function minimaxChat(messages, opts = {}) {
   const config = getMultimodalConfig();
   if (!config?.key) {
     throw new Error('多模态模型未配置，请在 .env 中设置 VLM_API_KEY');
   }
 
-  const messages = [
-    {
-      role: 'user',
-      content: [
-        { type: 'image_url', image_url: { url: imageUrl } },
-        { type: 'text', text: prompt },
-      ],
-    },
-  ];
-
   const body = {
     model: config.model,
     messages,
-    max_tokens: opts.maxTokens || 2048,
-    temperature: opts.temperature || 0.6,
+    max_tokens: opts.maxTokens || 4096,
+    temperature: opts.temperature ?? 0.6,
     stream: !!opts.stream,
   };
 
@@ -44,10 +34,34 @@ export async function visionChat(imageUrl, prompt, opts = {}) {
   });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`MiniMax vision error: ${res.status} ${text.slice(0, 200)}`);
+    throw new Error(`MiniMax error: ${res.status} ${text.slice(0, 200)}`);
   }
+  if (body.stream) return res.body;
   const data = await res.json();
   return data.choices?.[0]?.message?.content || '';
+}
+
+/**
+ * MiniMax 文本对话（DeepSeek 额度用尽时的兜底）
+ */
+export async function minimaxTextChat(messages, opts = {}) {
+  return await minimaxChat(messages, { ...opts, temperature: opts.temperature ?? 0.6, maxTokens: opts.maxTokens || 4096 });
+}
+
+/**
+ * 多模态图片理解
+ */
+export async function visionChat(imageUrl, prompt, opts = {}) {
+  const messages = [
+    {
+      role: 'user',
+      content: [
+        { type: 'image_url', image_url: { url: imageUrl } },
+        { type: 'text', text: prompt },
+      ],
+    },
+  ];
+  return await minimaxChat(messages, { maxTokens: opts.maxTokens || 2048, temperature: opts.temperature || 0.6, stream: !!opts.stream });
 }
 
 /**

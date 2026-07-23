@@ -152,12 +152,19 @@ export async function chat(tier, messages, opts = {}) {
 
   if (!res.ok) {
     const text = await res.text();
+    // 如果是 429 (rate limit) 或 402 (quota exceeded)，尝试 MiniMax 兜底
+    if ((res.status === 429 || res.status === 402) && tier !== 'multimodal') {
+      console.warn('[DeepSeek] 额度用尽，自动切换到 MiniMax-M3 兜底...');
+      const { minimaxTextChat } = await import('./minimax.js');
+      const content = await minimaxTextChat(messages, { ...opts, temperature: opts.temperature ?? 0.6, maxTokens: opts.maxTokens ?? 4096 });
+      return { content, usedMiniMax: true };
+    }
     throw new Error(`API ${res.status}: ${text.slice(0, 200)}`);
   }
 
   if (body.stream) return res.body;
   const data = await res.json();
-  return data.choices?.[0]?.message?.content || '';
+  return { content: data.choices?.[0]?.message?.content || '', usedMiniMax: false };
 }
 
 export async function streamToTokens(stream, onToken) {

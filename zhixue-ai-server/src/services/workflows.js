@@ -35,7 +35,9 @@ ${subtitleText.slice(0, 15000)}
     const stream = await chat('pro', messages, { temperature: 0.55, maxTokens: 5000, stream: true });
     await streamToTokens(stream, onToken);
   } else {
-    return await chat('pro', messages, { temperature: 0.55, maxTokens: 5000 });
+    const result = await chat('pro', messages, { temperature: 0.55, maxTokens: 5000 });
+    if (result.usedMiniMax) console.warn('[Workflows] 使用了 MiniMax 兜底');
+    return result.content;
   }
 }
 
@@ -106,7 +108,8 @@ ${videoTranscript ? `- 视频字幕概要：\n${videoTranscript.slice(0, 3000)}`
 ⑦**避坑指南**：3-5个最易犯错误+二级结论/口诀`,
     },
   ];
-  return await chat('pro', messages, { temperature: 0.6, maxTokens: 5000 });
+  return await chat('pro', messages, { temperature: 0.6, maxTokens: 5000 })
+  .then(r => r.content || r);
 }
 
 /**
@@ -193,5 +196,6 @@ ${weakPoints.map(p => `- ${p.chapter}/${p.name}（${p.level}/${p.difficulty}）`
 3. 一句话鼓励`,
     },
   ];
-  return await chat('flash', messages, { temperature: 0.5, maxTokens: 600 });
+  return await chat('flash', messages, { temperature: 0.5, maxTokens: 600 })
+  .then(r => r.content || r);
 }

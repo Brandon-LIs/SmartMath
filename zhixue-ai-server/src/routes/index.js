@@ -174,9 +174,11 @@ router.post('/papers/generate', async (req, res, next) => {
   try {
     const { knowledgeIds, count } = req.body || {};
     const u = req.user;
-    const md = await generatePaper({ knowledgeIds, count, level: u.level, track: u.track });
+    const result = await generatePaper({ knowledgeIds, count, level: u.level, track: u.track });
+    const md = result.content || result;
     stmts.savePaper.run(u.id, '练习卷 ' + new Date().toLocaleString('zh-CN'), JSON.stringify(knowledgeIds || []), u.level, md, md, Date.now());
     const id = db.prepare('SELECT last_insert_rowid() as id').get().id;
+    if (result.usedMiniMax) res.setHeader('X-Model-Fallback', 'minimax-m3');
     res.json({ ok: true, paper: { id, content: md } });
   } catch (e) { next(e); }
 });
